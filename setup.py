@@ -1,54 +1,76 @@
 #!/usr/bin/env python
+"""Packaging for requests-core.
+
+A wheel carries only this host's rust-curl-impersonate shared library under
+requests_core/native/<target-triple>/, so the artifact stays tens of megabytes
+instead of the sum of every platform. Run scripts/embed_native.py first.
+"""
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
 from setuptools import setup, find_packages
-from codecs import open
-import glob
-import os
 
-data_files = []
-directories = glob.glob('requests_go/tls_client/dependencies/')
-for directory in directories:
-    files = glob.glob(directory+'*')
-    data_files.append(('requests_go/tls_client/dependencies', files))
+HERE = Path(__file__).resolve().parent
+NATIVE = HERE / "requests_core" / "native"
+NATIVE_PATTERNS = ("*.so", "*.dylib", "*.dll", "rci.h")
 
-about = {}
-here = os.path.abspath(os.path.dirname(__file__))
-with open(os.path.join(here, "requests_go", "__version__.py"), "r", "utf-8") as f:
-    exec(f.read(), about)
 
-with open("README.md", "r", "utf-8") as f:
-    readme = f.read()
+def host_native_files() -> list[str]:
+    """The vendored files the runtime would load on this interpreter, repo-relative."""
+    sys.path.insert(0, str(HERE))
+    from requests_core._ffi import candidate_dirs
+
+    files = []
+    for directory in candidate_dirs():
+        path = Path(directory)
+        # Only vendored directories are packaged; an explicit env override may
+        # point elsewhere and must not leak a user's local build into a wheel.
+        if not path.is_dir() or path != NATIVE and NATIVE not in path.parents:
+            continue
+        for pattern in NATIVE_PATTERNS:
+            for file in sorted(path.glob(pattern)):
+                if file.is_file() and not file.is_symlink():
+                    files.append(str(file.relative_to(HERE / "requests_core")))
+        if files:
+            # These drive the runtime ABI gate and contract check and are one
+            # file each, shared by every platform; package them once.
+            for shared in ("native/MANIFEST.json", "native/abi-lock.json", "native/abi-shapes.json"):
+                if (HERE / "requests_core" / shared).is_file():
+                    files.append(shared)
+            return files
+    return []
+
+
+if sys.argv[1] == "sdist":
+    # An sdist ships no binaries; a consumer runs scripts/embed_native.py.
+    package_data: dict[str, list[str]] = {}
+else:
+    files = host_native_files()
+    if not files:
+        raise SystemExit(
+            "no native library for this platform under requests_core/native/; "
+            "run `python3 scripts/embed_native.py` first"
+        )
+    package_data = {"requests_core": files}
 
 setup(
-    name=about["__title__"],
-    version=about["__version__"],
-    author=about["__author__"],
-    description=about["__description__"],
-    license=about["__license__"],
-    author_email=about["__author_email__"],
-    url=about["__url__"],
-    python_requires=">=3.7",
-    long_description=readme,
+    name="requests-core",
+    version="0.2.0",
+    description="requests-shaped Python client over the rust-curl-impersonate browser-fingerprint engine",
+    long_description=(HERE / "README.md").read_text(encoding="utf-8") if (HERE / "README.md").exists() else "",
     long_description_content_type="text/markdown",
-    packages=find_packages(),
+    license="MIT",
+    packages=find_packages(exclude=("tests", "example", "build", "dist", "scripts")),
+    package_data=package_data,
     include_package_data=True,
-    package_data={
-        '': ['*'],
-    },
+    python_requires=">=3.8",
     classifiers=[
-        "Environment :: Web Environment",
-        "Intended Audience :: Developers",
-        "Natural Language :: English",
-        "Operating System :: Unix",
-        "Operating System :: MacOS :: MacOS X",
-        "Operating System :: Microsoft :: Windows",
-        "Programming Language :: Python",
         "Programming Language :: Python :: 3",
         "Topic :: Internet :: WWW/HTTP",
-        "Topic :: Software Development :: Libraries",
+        "Operating System :: POSIX :: Linux",
+        "Operating System :: MacOS",
+        "Operating System :: Microsoft :: Windows",
     ],
-    install_requires=[
-        "requests>=2.28.1",
-        "six>=1.16.0",
-        "PySocks>=1.7.1"
-    ]
 )

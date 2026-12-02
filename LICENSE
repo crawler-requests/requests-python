@@ -1,6 +1,10 @@
 MIT License
 
-Copyright (c) 2023 LeeGene
+Copyright (c) 2026 crawler-requests
+
+The Python wrapper in this repository and the embedded rust-curl-impersonate
+native library (requests_core/native/) are both MIT licensed; see
+requests_core/native/LICENSE-rust-curl-impersonate for the engine's notice.
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
