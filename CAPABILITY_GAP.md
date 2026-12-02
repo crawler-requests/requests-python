@@ -40,8 +40,8 @@
 | `iter_content` / `iter_lines` | 请求级（引擎已整包返回） | ✅ 已实现（解码后的切片迭代，不是活动 socket） | 无 |
 | WebSocket 握手自定义头 | ABI 3 `headers_json` | ✅ 已实现（`session.websocket(url, headers=...)`） | 无 |
 | `referer` / `accept_encoding` / `default_encoding` / `discard_cookies` / `content_callback` | 请求级 | ✅ 已实现 | 无 |
-| `interface`（绑网卡） | **native**（ABI 4 `interface` 键） | ✅ 已实现 | 无 |
-| `cert`（客户端证书 mTLS） | **native**（ABI 4 `pkcs12_base64`/`pkcs12_password`） | ✅ Rust 侧已暴露；Python 侧待接 `Session(cert=...)` | 接参数即可 |
+| `interface`（绑网卡） | **native**（ABI 4 `interface` 键） | ✅ 已实现（`Session(interface=)`） | 无 |
+| `cert`（客户端证书 mTLS） | **native**（ABI 4 `pkcs12_base64`/`pkcs12_password`） | ✅ 已实现（`Session(cert=...)`） | 无 |
 | 读超时/连接超时拆分 | **native**（ABI 4 `connect_timeout_ms`） | ✅ Rust 侧已暴露；Python 侧待接 | 接参数即可 |
 | 逐请求 timeout / 重定向策略 | **native**（ABI 4 `rci_request_with_options`） | ✅ 已实现（`timeout=` 走该调用，返回带 `elapsed_ms`/`primary_ip` 等） | 无 |
 | 引擎 cookie jar（带属性） | **native**（ABI 4 `rci_client_cookies`） | ✅ 已实现（`Session.cookie_jar()`） | 无 |
@@ -57,8 +57,8 @@
 | `proxies` / `proxy` / `proxy_auth` | 请求级（会话选项） | `Session(proxy=, proxy_auth=)` 已有，逐请求需重建 handle | 可选补齐 |
 | `verify` | 会话选项 | `Session(verify=False)` 已有，逐请求同上 | 可选补齐 |
 | `max_redirects` | 请求级 | ABI 4 的 `rci_request_with_options` 里没有这个键 | 需扩 ABI 4 请求选项 |
-| `interface` | 会话选项 | ABI 4 `interface` 键；`Session(interface=)` 待接 | 接参数即可 |
-| `cert` | 会话选项 | ABI 4 `pkcs12_base64`；`Session(cert=p12_path)` 待接 | 接参数即可 |
+| `interface` | 会话选项 | ABI 4 `interface` 键 | ✅ `Session(interface=)` |
+| `cert` | 会话选项 | ABI 4 `pkcs12_base64` | ✅ `Session(cert=p12_path)` |
 | `http_version` | 请求级 | ABI 4 请求选项里没有（只有 handle 级 `http1_only`） | 需扩 ABI |
 | `default_headers` | 请求级 | 引擎的 `header_order`/`base_headers` 没暴露到请求调用 | 需扩 ABI |
 | `accept_encoding` | 请求级 | ✅ 已实现 | 无 |

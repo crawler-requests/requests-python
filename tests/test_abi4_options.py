@@ -58,3 +58,16 @@ def test_a_bad_options_json_is_reported_in_the_reply(server):
         reply = session._handle.request_with_options("GET", f"{server.base}/index.html",
                                                      {"not_a_key": True})
         assert "unknown field" in reply["error"]
+
+
+def test_session_interface_option_builds():
+    # 'lo' is always present; the option must not break construction.
+    with rc.Session(interface="lo") as session:
+        assert session.wire_profile == "chrome150"
+
+
+def test_session_cert_rejects_a_bad_pkcs12(tmp_path):
+    archive = tmp_path / "bad.p12"
+    archive.write_bytes(b"junk")
+    with pytest.raises(rc.RciError, match="certificate"):
+        rc.Session(cert=str(archive))

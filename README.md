@@ -64,8 +64,13 @@ Session — reuses connections and cookies, keeps per-session defaults:
 ```python
 Session(profile=..., timeout=..., verify=..., proxy=..., proxy_auth=...,
         headers=..., http1=..., follow_safe=..., base_url=..., retry=...,
-        raise_for_status=...)
+        raise_for_status=..., cookies=..., max_filesize=..., interface=...,
+        cert=...)
 ```
+
+`interface="enp5s0"` binds outbound sockets to a NIC (curl's `CURLOPT_INTERFACE`);
+`cert="client.p12"` (or `cert=("client.p12", "passphrase")`) presents a client
+certificate for mTLS, curl's `CURLOPT_SSLCERT`/`CURLOPT_SSLKEY`.
 
 - **One session per thread.** Every engine call blocks the calling thread and
   a handle is not thread-safe.

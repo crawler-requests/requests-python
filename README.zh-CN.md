@@ -58,8 +58,13 @@ requests_core.get / post / put / patch / delete / head / options(url, **kw)
 ```python
 Session(profile=..., timeout=..., verify=..., proxy=..., proxy_auth=...,
         headers=..., http1=..., follow_safe=..., base_url=..., retry=...,
-        raise_for_status=...)
+        raise_for_status=..., cookies=..., max_filesize=..., interface=...,
+        cert=...)
 ```
+
+`interface="enp5s0"` 把出站 socket 绑到指定网卡（curl 的 `CURLOPT_INTERFACE`）；
+`cert="client.p12"`（或 `cert=("client.p12", "密码")`）用于 mTLS 客户端证书，对应
+curl 的 `CURLOPT_SSLCERT`/`CURLOPT_SSLKEY`。
 
 - **一个线程一个会话。** 每次引擎调用都会阻塞调用线程，句柄不是线程安全的。
 - 每个请求支持：`headers`、`body`、`data`（dict/pairs → 表单编码）、`json`、

@@ -232,7 +232,8 @@ class Session:
                  http1: bool = False, follow_safe: bool = False,
                  base_url: str | None = None, retry: int = 0,
                  raise_for_status: bool = False, proxy_auth: Any = None,
-                 max_filesize: Any = 0, cookies: Any = None) -> None:
+                 max_filesize: Any = 0, cookies: Any = None,
+                 interface: str | None = None, cert: Any = None) -> None:
         # `verify=False` is ABI 3's `insecure` key: the connector skips the
         # certificate chain and hostname checks, the ClientHello is unchanged.
         options: dict[str, Any] = {}
@@ -242,6 +243,10 @@ class Session:
             user, password = (proxy_auth if isinstance(proxy_auth, (tuple, list))
                               else (proxy_auth, None))
             proxy = _proxy_with_credentials(proxy, user, password)
+        if interface is not None:
+            options["interface"] = interface
+        if cert is not None:
+            _cert_option(options, cert)
         if timeout is not None:
             options["timeout_ms"] = int(timeout * 1000)
         if proxy:
@@ -611,6 +616,24 @@ class WebSocket:
         self.close()
 
 
+def _cert_option(options: dict[str, Any], cert: Any) -> None:
+    """A client certificate for mTLS: ``cert`` is a PKCS#12 path (or ``(path, password)``).
+
+    The engine takes the archive as base64, so the file is read here.
+    """
+    password = ""
+    path = cert
+    if isinstance(cert, (tuple, list)):
+        path, password = cert[0], cert[1] or ""
+    import base64
+    from pathlib import Path
+    if not isinstance(path, (str, Path)):
+        raise ValueError("cert must be a PKCS#12 file path, or a (path, password) pair")
+    options["pkcs12_base64"] = base64.b64encode(Path(path).read_bytes()).decode("ascii")
+    if password:
+        options["pkcs12_password"] = password
+
+
 def _proxy_with_credentials(proxy: str, user: str, password: str | None = None) -> str:
     """Embed ``user:password`` into a proxy URL, the way curl_cffi's proxy_auth does."""
     from urllib.parse import quote, urlsplit
@@ -675,7 +698,7 @@ def request(method: str, url: str, **kwargs: Any) -> Response:
     session_kwargs = {key: kwargs.pop(key) for key in
                       ("profile", "verify", "proxy", "proxy_auth", "http1",
                        "follow_safe", "base_url", "retry", "raise_for_status", "timeout",
-                       "max_filesize", "cookies")
+                       "max_filesize", "cookies", "interface", "cert")
                       if key in kwargs}
     with Session(**session_kwargs) as session:
         return session.request(method, url, **kwargs)
