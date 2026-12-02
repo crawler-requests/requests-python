@@ -28,7 +28,8 @@
 | `base_url` | 请求级 | ✅ 已实现 | 已实现 |
 | 代理认证 `proxy_auth` | 请求级 + ABI `proxy` 键 | ✅ 已实现（凭据折进 proxy URL） | 已实现 |
 | `verify=False` | **native**（ABI 3 `insecure` 键） | ✅ 已实现（连接器跳过证书链与主机名校验，ClientHello 不变） | 无 |
-| 自定义 `ja3` / `akamai` / `perk` | **native** | ❌ 只能 preset | 扩 ABI：加 `ja3` 等键 |
+| 自定义 `ja3` / `akamai` | **native** | ✅ 句柄级 `ja3`/`akamai` 键（ABI 4） | 无 |
+| 自定义 `perk` | **native** | ❌ 引擎没有 PERK 解析器 | 不追 |
 | `extra_fp`（TLS 覆盖细节） | **native** | ❌ | 扩 ABI |
 | 流式 `stream` / `iter_content` / `iter_lines` | **native**（ABI 3 `rci_request_stream` 逐块回调） | ✅ `stream=True` 已实现 | 无 |
 | 异步 `AsyncSession` | native 事件循环 + Python 线程池 | ❌ | 先 ABI 加流式/非阻塞，再 Python 做 asyncio |
@@ -65,7 +66,9 @@
 | `referer` / `default_encoding` / `quote` / `discard_cookies` / `content_callback` | 请求级 | ✅ 已实现（`quote` 之外的四个） | `quote` 可选 |
 | `max_recv_speed` | **native**（wreq 无限速） | — | 引擎不支持 |
 | `multipart`（CurlMime） | 请求级 | `files=` 已覆盖常见用法；CurlMime 对象不可移植 | 不追 |
-| `ja3` / `akamai` / `perk` / `extra_fp` / `impersonate` | **native** | 引擎只能选 preset；等价能力是 `load_fingerprints` 注册记录 | 不追（见上） |
+| `impersonate` | 请求级 | ✅ 已实现（`impersonate="name[:no]"`） | 无 |
+| `ja3` / `akamai` | **native**（ABI 4 句柄键） | ✅ 已实现 | 无 |
+| `extra_fp` / `perk` | **native** | ❌ `extra_fp` 用记录字段；`perk` 无解析器 | 记录注册 / 不追 |
 
 结论：真正还缺的只有 2 项——`default_headers`（需把引擎的 header 顺序控制暴露到请求
 调用）与 `max_recv_speed`（wreq 没有限速）。`quote`、`CurlMime` 属于 curl_cffi 自己的对象
