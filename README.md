@@ -156,9 +156,10 @@ Surfaced rather than papered over:
 - **Streaming is incremental, not lazy.** `stream=True` decodes the body as it
   arrives but collects it into the `Response` before returning, so
   `iter_content` on a live socket is not what this does yet.
-- **Custom JA3 / akamai / extra_fp strings** are not accepted; the engine's
-  presets and fingerprint records are the supported way to choose a
-  ClientHello.
+- **`ja3=` and `akamai=` are accepted** (handle-level: the cipher/curve
+  lists and the h2 shape). `extra_fp` has no parameter of its own — register a
+  fingerprint record with `load_fingerprints` instead — and `perk=` raises,
+  because the engine has no PERK parser.
 
 ## Built case by case from the engine's own contract
 

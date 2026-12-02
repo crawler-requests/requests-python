@@ -136,8 +136,9 @@ curl 的 `CURLOPT_SSLCERT`/`CURLOPT_SSLKEY`。
   需要 Content-Type 时请设在 `Session` 上。
 - **流式是增量读取，不是惰性迭代。** `stream=True` 会边接收边解码，但在返回前仍把 body
   收进 `Response`，所以「在活动 socket 上 `iter_content`」目前还不是它的语义。
-- **自定义 JA3 / akamai / extra_fp 字符串**尚不接受；选 ClientHello 的受支持方式是
-  引擎的预设和指纹库记录。
+- **`ja3=` 与 `akamai=` 已接受**（句柄级：cipher/曲线列表与 h2 形状）。`extra_fp`
+  没有同名参数，请用 `load_fingerprints` 注册记录；`perk=` 会抛错，因为引擎没有
+  PERK 解析器。
 
 ## 按引擎自己的契约逐项实现
 
