@@ -427,3 +427,26 @@ def test_websocket_handshake_carries_request_headers():
     with rc.Session() as session:
         with pytest.raises(rc.RciError, match="Connect"):
             session.websocket("ws://127.0.0.1:9/", headers={"X-WS": "1"})
+
+
+def test_referer_and_accept_encoding_headers(server):
+    echo = rc.get(f"{server.base}/echo", referer="https://origin.test/",
+                  accept_encoding="identity").json()["headers"]
+    assert echo["referer"] == "https://origin.test/"
+    assert echo["accept-encoding"] == "identity"
+
+
+def test_discard_cookies_sends_no_cookie_header(server):
+    echo = rc.get(f"{server.base}/echo", discard_cookies=True).json()["headers"]
+    assert "cookie" not in echo
+
+
+def test_default_encoding_callable(server):
+    r = rc.get(f"{server.base}/index.html", default_encoding=lambda raw: raw.decode().upper())
+    assert r.text == "HELLO FROM REQUESTS-CORE"
+
+
+def test_content_callback_sees_the_body(server):
+    seen = []
+    r = rc.get(f"{server.base}/index.html", content_callback=seen.append)
+    assert seen == [r.content]

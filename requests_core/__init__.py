@@ -190,6 +190,23 @@ def _plain_cookie(name: str, value: str) -> Cookie:
                   True, None, None, {})
 
 
+def _decode_with(response: "Response", encoding: Any) -> None:
+    """Re-decode the body with ``encoding`` (curl_cffi's ``default_encoding``).
+
+    A callable gets the raw bytes and returns the text, as in curl_cffi.
+    """
+    if encoding is None or encoding == "utf-8":
+        return
+    raw = response.content
+    if callable(encoding):
+        response._body_text = encoding(raw)
+    else:
+        response._body_text = raw.decode(encoding, "replace")
+    response._body_is_text = True
+    response._body_bytes = raw
+    response.encoding_used = encoding if isinstance(encoding, str) else "custom"
+
+
 def _check_filesize(response: "Response", limit: int | None) -> None:
     """Reject a response whose decoded body exceeds a curl-style ``max_filesize``."""
     if limit is None or len(response.content) <= limit:
@@ -259,15 +276,20 @@ class Session:
                 auth: Any = None, allow_redirects: bool = True,
                 retry: int | None = None, raise_for_status: bool | None = None,
                 timeout: float | None = None,
-                stream: bool = False, max_filesize: Any = None) -> Response:
+                stream: bool = False, max_filesize: Any = None,
+                referer: str | None = None, accept_encoding: str | None = None,
+                default_encoding: Any = "utf-8", discard_cookies: bool = False,
+                content_callback: Any = None) -> Response:
         method = method.upper()
         url = self._full_url(url)
         url = _with_params(url, params)
         attempts = self.retry if retry is None else max(0, int(retry))
+        headers = self._parity_headers(headers, referer, accept_encoding, discard_cookies)
         if stream:
             return self._stream_request(method, url, headers=headers, body=body,
                                         json=json, data=data, files=files, cookies=cookies, auth=auth,
-                                        max_filesize=_response_limit(max_filesize))
+                                        max_filesize=_response_limit(max_filesize),
+                                        content_callback=content_callback, default_encoding=default_encoding)
         if max_filesize == 0 or max_filesize == "0":
             max_filesize = None
         elif max_filesize is not None:
@@ -303,6 +325,9 @@ class Session:
             # bad URL, refused connection) is not lost in a generic string.
             raise last_error or ResponseError("request failed")
         _check_filesize(response, max_filesize)
+        _decode_with(response, default_encoding)
+        if content_callback is not None:
+            content_callback(response.content)
         if raise_for_status is None:
             raise_for_status = self.raise_for_status
         if raise_for_status:
@@ -384,8 +409,21 @@ class Session:
         finally:
             temp.close()
 
+    def _parity_headers(self, headers, referer, accept_encoding, discard_cookies):
+        """curl_cffi's per-request header knobs, folded into the header map."""
+        headers = dict(headers or {})
+        if referer is not None:
+            headers["referer"] = referer
+        if accept_encoding is not None:
+            headers["accept-encoding"] = accept_encoding
+        if discard_cookies:
+            headers = {name: value for name, value in headers.items()
+                       if name.lower() != "cookie"}
+        return headers
+
     def _stream_request(self, method: str, url: str, *, headers, body, json, data, files,
-                        cookies, auth, max_filesize: int | None = None) -> Response:
+                        cookies, auth, max_filesize: int | None = None,
+                        content_callback: Any = None, default_encoding: Any = "utf-8") -> Response:
         """One request through ABI 3's chunk callback.
 
         The head arrives before the body; the body is decoded as it streams in,
@@ -420,6 +458,9 @@ class Session:
         response.cookies = _parse_cookie_changes(activity.get("cookies", []))
         response.redirects = list(activity.get("redirects", []))
         _check_filesize(response, max_filesize)
+        _decode_with(response, default_encoding)
+        if content_callback is not None:
+            content_callback(response.content)
         return response
 
     def websocket(self, url: str, *, headers: Mapping[str, Any] | None = None) -> "WebSocket":

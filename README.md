@@ -72,7 +72,8 @@ Session(profile=..., timeout=..., verify=..., proxy=..., proxy_auth=...,
 - Per request: `headers`, `body`, `data` (dict/pairs → form-encoded), `json`,
   `files` (multipart, binary-safe), `params`, `cookies`, `auth` (Basic),
   `allow_redirects`, `retry`, `raise_for_status`, `timeout`, `stream`,
-  `max_filesize`.
+  `max_filesize`, `referer`, `accept_encoding`, `default_encoding`,
+  `discard_cookies`, `content_callback`.
   Redirects are followed by default; `allow_redirects=False` stops at the
   first response, `follow_safe=True` also refuses redirects to private
   addresses.

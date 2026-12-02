@@ -58,6 +58,9 @@ class Response:
 
     @property
     def encoding(self) -> str | None:
+        used = getattr(self, "encoding_used", None)
+        if used:
+            return used
         return "utf-8" if self._body_is_text else None
 
     def iter_content(self, chunk_size: int = 65536, decode_unicode: bool = False) -> Any:

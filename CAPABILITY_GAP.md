@@ -39,7 +39,7 @@
 | 会话 `cookies=`（jar） | 请求级 | ✅ 已实现（`_CookieJar`，可吞 `curl_cffi.requests.Cookies` 与 requests jar） | 无 |
 | `iter_content` / `iter_lines` | 请求级（引擎已整包返回） | ✅ 已实现（解码后的切片迭代，不是活动 socket） | 无 |
 | WebSocket 握手自定义头 | ABI 3 `headers_json` | ✅ 已实现（`session.websocket(url, headers=...)`） | 无 |
-| `referer` / `accept_encoding` / `default_encoding` / `discard_cookies` | 请求级 | ❌ | 纯 Python |
+| `referer` / `accept_encoding` / `default_encoding` / `discard_cookies` / `content_callback` | 请求级 | ✅ 已实现 | 无 |
 | `interface`（绑网卡） | **native**（wreq 有 `interface`，ABI 未暴露） | ❌ | 扩 ABI |
 | `cert`（客户端证书 mTLS） | **native**（wreq 有 `tls_identity`，ABI 未暴露） | ❌ | 扩 ABI |
 | 读超时/连接超时拆分 | **native**（ABI 只有整体 `timeout_ms`） | ⚠️ 只有整体超时 | 扩 ABI |
