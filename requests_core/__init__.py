@@ -235,6 +235,7 @@ class Session:
                  raise_for_status: bool = False, proxy_auth: Any = None,
                  max_filesize: Any = 0, cookies: Any = None,
                  interface: str | None = None, cert: Any = None,
+                 default_headers: bool = True,
                  _pkcs12: tuple[str, str] | None = None) -> None:
         # `verify=False` is ABI 3's `insecure` key: the connector skips the
         # certificate chain and hostname checks, the ClientHello is unchanged.
@@ -259,6 +260,8 @@ class Session:
             options["proxy"] = proxy
         if http1:
             options["http1_only"] = True
+        if not default_headers:
+            options["base_headers"] = False
         if headers:
             options["headers"] = _header_pairs(headers)
         # The engine only follows redirects when a follow_* key is present.
@@ -297,7 +300,7 @@ class Session:
                 proxy: str | None = None, proxy_auth: Any = None,
                 verify: bool | None = None, impersonate: str | None = None,
                 interface: str | None = None, cert: Any = None,
-                ja3: str | None = None) -> Response:
+                ja3: str | None = None, default_headers: bool | None = None) -> Response:
         method = method.upper()
         url = self._full_url(url)
         url = _with_params(url, params)
@@ -317,6 +320,8 @@ class Session:
         # then the session's own handle comes back.
         overrides = _handle_overrides(proxies, proxy, proxy_auth, verify, impersonate,
                                       interface, cert)
+        if default_headers is not None:
+            overrides["base_headers"] = bool(default_headers)
         if ja3 is not None:
             overrides["_ja3"] = str(ja3)
         if overrides:
@@ -387,8 +392,9 @@ class Session:
         left untouched, so its cookie jar and connections survive.
         """
         ja3 = overrides.pop("_ja3", None)
+        chosen_profile = overrides.pop("_profile", None)
         options = {**(self._options_without_follow() or {}), **overrides}
-        profile = overrides.get("impersonate") or self.profile
+        profile = chosen_profile or self.profile
         if ja3 is not None:
             record = ja3_record(ja3)
             try:
@@ -710,6 +716,8 @@ def _session_kwargs(options: Mapping[str, Any]) -> dict[str, Any]:
         kwargs["verify"] = False
     if options.get("interface") is not None:
         kwargs["interface"] = options["interface"]
+    if options.get("base_headers") is False:
+        kwargs["default_headers"] = False
     if options.get("pkcs12_base64") is not None:
         # The path is gone by now; hand the Session the decoded pair instead.
         kwargs["_pkcs12"] = (options["pkcs12_base64"], options.get("pkcs12_password", ""))
@@ -736,6 +744,13 @@ def _handle_overrides(proxies: Any, proxy: Any, proxy_auth: Any, verify: Any,
         overrides["interface"] = interface
     if cert is not None:
         _cert_option(overrides, cert)
+    if impersonate:
+        # curl's `--impersonate name:no`: select the preset, drop its default
+        # headers. The preset name itself is used by _request_on_temp_handle.
+        name, _, flag = impersonate.partition(":")
+        overrides["_profile"] = name
+        if flag == "no":
+            overrides["base_headers"] = False
     return overrides
 
 

@@ -116,3 +116,12 @@ def test_ja3_builds_a_record_and_registers_it():
     assert record["name"].startswith("ja3_")
     assert "TLS_AES_128_GCM_SHA256" in record["tls"]["ciphers"]
     assert record["tls"]["curves"] == "X25519:P-256:P-384"
+
+def test_default_headers_false_drops_the_preset_headers(server):
+    echo = rc.get(f"{server.base}/echo", default_headers=False).json()["headers"]
+    assert sorted(echo) == ["host"]
+
+
+def test_impersonate_no_flag_drops_the_preset_headers(server):
+    echo = rc.get(f"{server.base}/echo", impersonate="chrome150:no").json()["headers"]
+    assert sorted(echo) == ["host"]
