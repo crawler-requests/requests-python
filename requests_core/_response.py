@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json as _json
+from datetime import timedelta as _timedelta
 from http.client import responses as _reason_phrases
 from typing import Any
 
@@ -39,7 +40,17 @@ class Response:
         # rci_client_activity, so the CLI-shaped response fields stay present.
         self.cookies: list[dict[str, Any]] = []
         self.redirects: list[str] = []
+        # ABI 4's request info, when the reply carries it.
+        self.elapsed_ms: int | None = reply.get("elapsed_ms")
+        self.download_size: int | None = reply.get("download_size")
+        self.primary_ip: str | None = reply.get("primary_ip")
+        self.primary_port: int | None = reply.get("primary_port")
         self.raw = b""
+
+    @property
+    def elapsed(self) -> "timedelta":
+        """The engine-reported request duration."""
+        return _timedelta(milliseconds=self.elapsed_ms or 0)
 
     # -- requests-compatible surface ---------------------------------------
     @property

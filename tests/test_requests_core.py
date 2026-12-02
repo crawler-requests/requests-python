@@ -28,11 +28,11 @@ def server():
     instance.close()
 
 
-def test_embedded_library_is_found_and_is_abi_v3():
+def test_embedded_library_is_found_and_is_abi_v4():
     path, header = find_library()
     assert os.path.isfile(path)
     assert header and os.path.basename(header) == "rci.h"
-    assert rc.version() == 3
+    assert rc.version() == 4
 
 
 def test_native_is_loaded_in_process_by_the_os_dynamic_loader():

@@ -1,4 +1,4 @@
-"""ctypes binding for the embedded rust-curl-impersonate C ABI (v3).
+"""ctypes binding for the embedded rust-curl-impersonate C ABI (v4).
 
 The native library ships under ``requests_core/native/<platform>/`` and the
 ctypes signatures are read from ``rci.h`` next to it, never typed by hand.
@@ -32,7 +32,7 @@ import sys
 import warnings
 from typing import Any, Callable, Iterator, Sequence
 
-ABI_VERSION = 3
+ABI_VERSION = 4
 
 # One response buffer chunk handed to the streaming callback. 64 KiB matches
 # the engine's own read size, so a large body makes one ctypes call per 64 KiB
@@ -280,6 +280,10 @@ _BUILTIN_SIGNATURES = {
     "rci_load_fingerprints": (ctypes.c_void_p, [ctypes.c_char_p], True),
     "rci_last_error": (ctypes.c_char_p, [], False),
     "rci_string_free": (None, [ctypes.c_void_p], False),
+    # ABI 4: per-request options and the cookie jar.
+    "rci_request_with_options": (ctypes.c_void_p,
+                                 [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p], True),
+    "rci_client_cookies": (ctypes.c_void_p, [ctypes.c_void_p], True),
     # ABI 3: streaming and WebSocket.
     "rci_request_stream": (ctypes.c_void_p,
                            [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p,
@@ -505,6 +509,25 @@ class Handle:
             body.encode() if body is not None else None,
         )
         return self._lib._take(pointer)
+
+    def request_with_options(self, method: str, url: str, options: dict[str, Any] | None = None) -> dict[str, Any]:
+        """One request with per-request options (ABI 4).
+
+        ``options`` uses the engine's keys: ``headers``/``body``/``body_hex``/
+        ``params``/``json``/``form``/``auth``/``timeout_ms``/
+        ``allow_redirects``/``accept_encoding``/``http3``.
+        """
+        self._check()
+        payload = json.dumps(options) if options is not None else None
+        reply = self._lib._take(self._lib.dll.rci_request_with_options(
+            self._handle, method.encode(), url.encode(), payload.encode() if payload is not None else None))
+        return reply
+
+    def cookies(self) -> list[dict[str, Any]]:
+        """The cookie jar of this handle (ABI 4's ``rci_client_cookies``)."""
+        self._check()
+        reply = self._lib._take(self._lib.dll.rci_client_cookies(self._handle))
+        return reply.get("cookies", [])
 
     def last_headers(self) -> list[list[str]]:
         self._check()

@@ -224,6 +224,8 @@ class Session:
     a short-lived one per call.
     """
 
+    _request_timeout: float | None = None
+
     def __init__(self, profile: str = "chrome150", *, library: Library | None = None,
                  timeout: float | None = None, verify: bool = True,
                  proxy: str | None = None, headers: Mapping[str, Any] | None = None,
@@ -285,6 +287,7 @@ class Session:
         url = _with_params(url, params)
         attempts = self.retry if retry is None else max(0, int(retry))
         headers = self._parity_headers(headers, referer, accept_encoding, discard_cookies)
+        self._request_timeout = timeout
         if stream:
             return self._stream_request(method, url, headers=headers, body=body,
                                         json=json, data=data, files=files, cookies=cookies, auth=auth,
@@ -384,6 +387,11 @@ class Session:
 
         pairs = _header_pairs(headers)
         encoded = _encode_body(body)
+        if self._needs_options(method, request_timeout=self._request_timeout):
+            # `rci_request_with_options` is the only call that takes a
+            # per-request timeout or a per-request redirect policy.
+            return self._send_with_options(method, url, pairs=pairs, encoded=encoded,
+                                           body=body, allow_redirects=allow_redirects)
         if pairs and encoded and multipart:
             # A binary multipart body cannot travel on `rci_request_with`
             # (string body only). Send it on a throwaway handle whose default
@@ -397,6 +405,25 @@ class Session:
             reply = self._handle.request_with(method, url, pairs, None if body is None else str(body))
         else:
             reply = self._handle.request(method, url, encoded)
+        return self._finish(reply, self._handle)
+
+    def _needs_options(self, method: str, request_timeout: float | None) -> bool:
+        """Whether this request needs ABI 4's per-request options call."""
+        return request_timeout is not None
+
+    def _send_with_options(self, method: str, url: str, *, pairs, encoded, body, allow_redirects) -> Response:
+        options: dict[str, Any] = {}
+        if pairs:
+            options["headers"] = pairs
+        if encoded:
+            if isinstance(body, str):
+                options["body"] = str(body)
+            else:
+                options["body"] = encoded.hex()
+                options["body_hex"] = True
+        options["allow_redirects"] = allow_redirects
+        options["timeout_ms"] = int(self._request_timeout * 1000)
+        reply = self._handle.request_with_options(method, url, options)
         return self._finish(reply, self._handle)
 
     def _send_binary_with_headers(self, method: str, url: str, pairs: list[list[str]],
@@ -519,6 +546,10 @@ class Session:
         return url
 
     # -- lifecycle ----------------------------------------------------------
+    def cookie_jar(self) -> list[dict[str, Any]]:
+        """The engine's cookie jar: name, value, domain, path, secure, http_only, expires."""
+        return self._handle.cookies()
+
     def close(self) -> None:
         self._handle.close()
 
