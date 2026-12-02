@@ -87,6 +87,10 @@ Session(profile=..., timeout=..., verify=..., proxy=..., proxy_auth=...,
   `curl_cffi.requests.Cookies` 或 requests 的 jar）；逐请求的 `cookies=` 会覆盖它。
 - `max_filesize` 对应 curl 的同名选项：`"2K"`、`"3M"` 或字节数。超过上限的响应会抛
   `ResponseError`。
+- 逐请求的 `timeout` 走 `rci_request_with_options`，因此 `Response` 还会带上
+  `elapsed_ms`、`elapsed`、`download_size`、`primary_ip`、`primary_port`。
+- `Session.cookie_jar()` 返回引擎的 cookie jar，每个 cookie 带属性（name、value、
+  domain、path、secure、http_only、expires）。
 - `Response` 暴露 `status_code`、`http_version`、`url`、`headers`（大小写不敏感）、
   `text`、`content`、`json()`、`iter_content()`、`iter_lines()`、
   `raise_for_status()`、`ok`、`cookies`、`redirects`。非 UTF-8 响应体通过

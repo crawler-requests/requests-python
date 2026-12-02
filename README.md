@@ -99,6 +99,11 @@ Session(profile=..., timeout=..., verify=..., proxy=..., proxy_auth=...,
   overlays it.
 - `max_filesize` is curl's option of the same name: `"2K"`, `"3M"` or a byte
   count. A response above it raises `ResponseError`.
+- A per-request `timeout` goes through `rci_request_with_options`, so the
+  `Response` also carries `elapsed_ms`, `elapsed`, `download_size`,
+  `primary_ip` and `primary_port`.
+- `Session.cookie_jar()` returns the engine's jar with each cookie's
+  attributes (name, value, domain, path, secure, http_only, expires).
 - `Response` exposes `status_code`, `http_version`, `url`, `headers`
   (case-insensitive), `text`, `content`, `json()`, `iter_content()`,
   `iter_lines()`, `raise_for_status()`, `ok`, `cookies`, `redirects`. A
