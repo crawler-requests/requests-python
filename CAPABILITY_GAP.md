@@ -71,6 +71,20 @@
 调用）与 `max_recv_speed`（wreq 没有限速）。`quote`、`CurlMime` 属于 curl_cffi 自己的对象
 模型，没有对齐价值。
 
+## 最后核对（2026-12-03，Python `request()`）
+
+引擎侧 ABI 4 的请求选项（`rci_request_with_options`）现已覆盖 ciphers / curves /
+ja3 / akamai / retry / multipart / CA 根证书 / `discard_cookies` 等；Python `request()`
+已接受的参数：`params data json headers cookies files auth timeout allow_redirects
+max_redirects proxies proxy proxy_auth verify referer accept_encoding
+content_callback impersonate ja3 default_headers default_encoding http_version
+interface cert stream max_filesize discard_cookies`（32 个 curl_cffi 参数里覆盖 27）。
+
+仍未在 Python 侧接线的只剩 curl_cffi 自己的对象模型与引擎真没有的能力：
+- `extra_fp` / `perk`：引擎以记录字段表达，Python 用 `load_fingerprints` 注册，无同名参数；
+- `multipart`（`CurlMime`）与 `quote`：属于 curl_cffi 的对象模型；
+- `max_recv_speed`：wreq 没有限速开关。
+
 ## 结论：能抄的抄，抄不了的扩 ABI
 
 - **纯 Python 已落地（第一、二批）**：表单、multipart、cookies、auth、`base_url`、每请求头合并、`retry`、`raise_for_status` 开关、`proxy_auth`。共 32 项测试（`tests/test_encoders.py` + `tests/test_session_extras.py`）。
