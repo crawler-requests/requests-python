@@ -235,7 +235,8 @@ class Session:
                  raise_for_status: bool = False, proxy_auth: Any = None,
                  max_filesize: Any = 0, cookies: Any = None,
                  interface: str | None = None, cert: Any = None,
-                 default_headers: bool = True,
+                 default_headers: bool = True, akamai: str | None = None,
+                 perk: str | None = None,
                  _pkcs12: tuple[str, str] | None = None) -> None:
         # `verify=False` is ABI 3's `insecure` key: the connector skips the
         # certificate chain and hostname checks, the ClientHello is unchanged.
@@ -262,6 +263,10 @@ class Session:
             options["http1_only"] = True
         if not default_headers:
             options["base_headers"] = False
+        if akamai is not None:
+            options["akamai"] = akamai
+        if perk is not None:
+            raise ValueError("perk= is not supported: the engine has no PERK parser (use ja3= or akamai=)")
         if headers:
             options["headers"] = _header_pairs(headers)
         # The engine only follows redirects when a follow_* key is present.
@@ -300,7 +305,8 @@ class Session:
                 proxy: str | None = None, proxy_auth: Any = None,
                 verify: bool | None = None, impersonate: str | None = None,
                 interface: str | None = None, cert: Any = None,
-                ja3: str | None = None, default_headers: bool | None = None) -> Response:
+                ja3: str | None = None, default_headers: bool | None = None,
+                akamai: str | None = None, perk: str | None = None) -> Response:
         method = method.upper()
         url = self._full_url(url)
         url = _with_params(url, params)
@@ -310,6 +316,11 @@ class Session:
         self._request_options = {}
         if max_redirects is not None:
             self._request_options["max_redirects"] = int(max_redirects)
+        overrides_hint: dict[str, Any] = {}
+        if akamai is not None:
+            overrides_hint["akamai"] = str(akamai)
+        if perk is not None:
+            raise ValueError("perk= is not supported: the engine has no PERK parser (use ja3= or akamai=)")
         if http_version is not None:
             # "v1"/"1.1"/"HTTP/1.1" all mean the same thing here: the engine's
             # request call can force HTTP/1.1 and nothing else.
@@ -320,6 +331,7 @@ class Session:
         # then the session's own handle comes back.
         overrides = _handle_overrides(proxies, proxy, proxy_auth, verify, impersonate,
                                       interface, cert)
+        overrides.update(overrides_hint)
         if default_headers is not None:
             overrides["base_headers"] = bool(default_headers)
         if ja3 is not None:
@@ -722,6 +734,8 @@ def _session_kwargs(options: Mapping[str, Any]) -> dict[str, Any]:
         kwargs["interface"] = options["interface"]
     if options.get("base_headers") is False:
         kwargs["default_headers"] = False
+    if options.get("akamai") is not None:
+        kwargs["akamai"] = options["akamai"]
     if options.get("pkcs12_base64") is not None:
         # The path is gone by now; hand the Session the decoded pair instead.
         kwargs["_pkcs12"] = (options["pkcs12_base64"], options.get("pkcs12_password", ""))

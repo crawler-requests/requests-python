@@ -132,3 +132,14 @@ def test_session_options_report_the_handle_settings(server):
         assert options["timeout_ms"] == 5000
         assert options["insecure"] is True
         assert options["interface"] == "lo"
+
+
+def test_akamai_sets_the_http2_shape():
+    akamai = "1:65536;2:0;4:6291456;6:262144|15597570|m,s,a,p"
+    with rc.Session(akamai=akamai) as session:
+        assert session.options()["akamai"] == akamai
+
+
+def test_perk_is_rejected_with_a_reason():
+    with pytest.raises(ValueError, match="perk"):
+        rc.Session(perk="1:65536")
