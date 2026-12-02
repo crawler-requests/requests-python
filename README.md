@@ -71,7 +71,8 @@ Session(profile=..., timeout=..., verify=..., proxy=..., proxy_auth=...,
   a handle is not thread-safe.
 - Per request: `headers`, `body`, `data` (dict/pairs → form-encoded), `json`,
   `files` (multipart, binary-safe), `params`, `cookies`, `auth` (Basic),
-  `allow_redirects`, `retry`, `raise_for_status`, `timeout`, `stream`.
+  `allow_redirects`, `retry`, `raise_for_status`, `timeout`, `stream`,
+  `max_filesize`.
   Redirects are followed by default; `allow_redirects=False` stops at the
   first response, `follow_safe=True` also refuses redirects to private
   addresses.
@@ -92,10 +93,15 @@ Session(profile=..., timeout=..., verify=..., proxy=..., proxy_auth=...,
 - `load_fingerprints(document)` registers records for this process — a bare
   record, a list, or `{"fingerprints": [...]}`.
 - `http3_get(profile, addr, host, path)` sends one GET over QUIC.
+- `cookies` is a session cookie jar (`Session(cookies=...)`, or a
+  `curl_cffi.requests.Cookies` / requests jar); a per-request `cookies=`
+  overlays it.
+- `max_filesize` is curl's option of the same name: `"2K"`, `"3M"` or a byte
+  count. A response above it raises `ResponseError`.
 - `Response` exposes `status_code`, `http_version`, `url`, `headers`
-  (case-insensitive), `text`, `content`, `json()`, `raise_for_status()`, `ok`,
-  `cookies`, `redirects`. A non-UTF-8 body comes back as bytes through
-  `content`; `text` raises for it.
+  (case-insensitive), `text`, `content`, `json()`, `iter_content()`,
+  `iter_lines()`, `raise_for_status()`, `ok`, `cookies`, `redirects`. A
+  non-UTF-8 body comes back as bytes through `content`; `text` raises for it.
 
 Form encoding, multipart, Basic auth and cookies are assembled in Python
 (`requests_core/_encode.py`), the way curl_cffi does it, so they work without

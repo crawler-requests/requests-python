@@ -47,6 +47,9 @@ class Handler(BaseHTTPRequestHandler):
             self._send(404, b"not found")
         elif path == "/status/500":
             self._send(500, b"boom")
+        elif path == "/multi-line":
+            # Two lines exercise Response.iter_lines.
+            self._send(200, b"first\nsecond\n", content_type="text/plain")
         elif path == "/charset":
             self._send(200, b'{"ok": true}', content_type="application/json; charset=utf-8")
         else:

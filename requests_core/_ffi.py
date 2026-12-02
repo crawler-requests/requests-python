@@ -519,9 +519,11 @@ class Handle:
         return self._lib._take_text(self._lib.dll.rci_client_profile(self._handle))
 
     # -- ABI 3: WebSocket ---------------------------------------------------
-    def websocket_open(self, url: str) -> None:
+    def websocket_open(self, url: str, headers: Sequence[Sequence[str]] | None = None) -> None:
         self._check()
-        reply = self._lib._take(self._lib.dll.rci_websocket_open(self._handle, url.encode(), None))
+        headers_json = json.dumps(list(headers)) if headers else None
+        reply = self._lib._take(self._lib.dll.rci_websocket_open(
+            self._handle, url.encode(), headers_json.encode() if headers_json is not None else None))
         if "error" in reply:
             raise RciError(reply["error"])
 

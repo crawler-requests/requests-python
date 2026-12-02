@@ -35,6 +35,14 @@
 | WebSocket | **native**（ABI 3 四个 ws 函数） | ✅ `session.websocket()` 已实现 | 无 |
 | HTTP/3 完整 `v3` | native（引擎有 h3） | ⚠️ 只有 `http3_get` 单发（本机 UDP 出站不可达，未验证成功） | 扩 ABI 的 h3 通用请求 |
 | `CacheBackend` 缓存 | 请求级（可选） | ❌ | 纯 Python（可选） |
+| `max_filesize` 响应体积上限 | 请求级 | ✅ 已实现（`"2K"`/`"3M"`/字节；超限抛 `ResponseError`） | 无 |
+| 会话 `cookies=`（jar） | 请求级 | ✅ 已实现（`_CookieJar`，可吞 `curl_cffi.requests.Cookies` 与 requests jar） | 无 |
+| `iter_content` / `iter_lines` | 请求级（引擎已整包返回） | ✅ 已实现（解码后的切片迭代，不是活动 socket） | 无 |
+| WebSocket 握手自定义头 | ABI 3 `headers_json` | ✅ 已实现（`session.websocket(url, headers=...)`） | 无 |
+| `referer` / `accept_encoding` / `default_encoding` / `discard_cookies` | 请求级 | ❌ | 纯 Python |
+| `interface`（绑网卡） | **native**（wreq 有 `interface`，ABI 未暴露） | ❌ | 扩 ABI |
+| `cert`（客户端证书 mTLS） | **native**（wreq 有 `tls_identity`，ABI 未暴露） | ❌ | 扩 ABI |
+| 读超时/连接超时拆分 | **native**（ABI 只有整体 `timeout_ms`） | ⚠️ 只有整体超时 | 扩 ABI |
 | CLI | 请求级 | ❌ | 纯 Python |
 
 ## 结论：能抄的抄，抄不了的扩 ABI

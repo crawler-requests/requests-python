@@ -371,3 +371,59 @@ def test_http3_profile_without_quic_record_errors():
 
 def test_http3_profile_with_quic_record_is_reported():
     assert rc.profile_info("chrome150")["has_http3"] is True
+
+
+# ---------------------------------------------------------------------------
+# parity batch: size limit, cookie jar, iter_content, websocket headers
+# ---------------------------------------------------------------------------
+
+def test_max_filesize_rejects_a_large_body(server):
+    with pytest.raises(rc.ResponseError, match="max_filesize"):
+        rc.get(f"{server.base}/index.html", max_filesize=4)
+
+
+def test_max_filesize_accepts_a_body_at_or_under_the_bound(server):
+    body = f"{server.base}/index.html"
+    assert rc.get(body, max_filesize=len("hello from requests-core")).status_code == 200
+
+
+def test_max_filesize_units(server):
+    assert rc._response_limit("2K") == 2048
+    assert rc._response_limit("3M") == 3 * 1024 * 1024
+    assert rc._response_limit(0) is None
+
+
+def test_session_cookie_jar_sends_supplied_cookies(server):
+    with rc.Session(cookies={"jar": "yes"}) as session:
+        echo = session.get(f"{server.base}/echo").json()["headers"]
+        assert echo["cookie"] == "jar=yes"
+
+
+def test_per_request_cookie_overrides_the_jar(server):
+    with rc.Session(cookies={"a": "1", "b": "2"}) as session:
+        echo = session.get(f"{server.base}/echo", cookies={"a": "override"}).json()["headers"]
+        assert echo["cookie"] == "a=override; b=2"
+
+
+def test_no_cookie_header_without_cookies(server):
+    with rc.Session() as session:
+        assert "cookie" not in session.get(f"{server.base}/echo").json()["headers"]
+
+
+def test_iter_content_yields_chunks(server):
+    r = rc.get(f"{server.base}/index.html")
+    assert b"".join(r.iter_content(4)) == r.content
+    assert list(r.iter_content(4, decode_unicode=True))[0] == "hell"
+
+
+def test_iter_lines_yields_each_line(server):
+    r = rc.get(f"{server.base}/multi-line")
+    assert list(r.iter_lines()) == [b"first", b"second"]
+
+
+def test_websocket_handshake_carries_request_headers():
+    # The header reaches the upgrade request; a bad URL still fails inside
+    # rci_websocket_open, so this only asserts the call path accepts headers.
+    with rc.Session() as session:
+        with pytest.raises(rc.RciError, match="Connect"):
+            session.websocket("ws://127.0.0.1:9/", headers={"X-WS": "1"})

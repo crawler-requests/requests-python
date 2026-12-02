@@ -64,7 +64,8 @@ Session(profile=..., timeout=..., verify=..., proxy=..., proxy_auth=...,
 - **一个线程一个会话。** 每次引擎调用都会阻塞调用线程，句柄不是线程安全的。
 - 每个请求支持：`headers`、`body`、`data`（dict/pairs → 表单编码）、`json`、
   `files`（multipart，二进制安全）、`params`、`cookies`、`auth`（Basic）、
-  `allow_redirects`、`retry`、`raise_for_status`、`timeout`、`stream`。
+  `allow_redirects`、`retry`、`raise_for_status`、`timeout`、`stream`、
+  `max_filesize`。
   默认跟随重定向；`allow_redirects=False` 在第一个响应处停下，`follow_safe=True`
   还会拒绝跳转到私网地址。
 - `Session(verify=False)` 等价于 curl 的 `-k`：不校验证书链和主机名；其余一切（包括
@@ -81,9 +82,14 @@ Session(profile=..., timeout=..., verify=..., proxy=..., proxy_auth=...,
 - `load_fingerprints(document)` 为当前进程注册记录——单条记录、一个列表，或
   `{"fingerprints": [...]}`。
 - `http3_get(profile, addr, host, path)` 通过 QUIC 发一个 GET。
+- `cookies` 是会话级 Cookie jar（`Session(cookies=...)`，也可以是
+  `curl_cffi.requests.Cookies` 或 requests 的 jar）；逐请求的 `cookies=` 会覆盖它。
+- `max_filesize` 对应 curl 的同名选项：`"2K"`、`"3M"` 或字节数。超过上限的响应会抛
+  `ResponseError`。
 - `Response` 暴露 `status_code`、`http_version`、`url`、`headers`（大小写不敏感）、
-  `text`、`content`、`json()`、`raise_for_status()`、`ok`、`cookies`、`redirects`。
-  非 UTF-8 响应体通过 `content` 作为字节返回；此时 `text` 会抛错。
+  `text`、`content`、`json()`、`iter_content()`、`iter_lines()`、
+  `raise_for_status()`、`ok`、`cookies`、`redirects`。非 UTF-8 响应体通过
+  `content` 作为字节返回；此时 `text` 会抛错。
 
 表单编码、multipart、Basic auth 和 Cookie 都在 Python 侧组装
 （`requests_core/_encode.py`），做法与 curl_cffi 一致，所以不需要更宽的 ABI。

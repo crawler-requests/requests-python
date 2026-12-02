@@ -60,6 +60,38 @@ class Response:
     def encoding(self) -> str | None:
         return "utf-8" if self._body_is_text else None
 
+    def iter_content(self, chunk_size: int = 65536, decode_unicode: bool = False) -> Any:
+        """The body in ``chunk_size`` slices.
+
+        The engine has already delivered the whole body (``stream=True`` reads
+        it incrementally but the ``Response`` is complete when it returns), so
+        this is a slicing iterator over the decoded bytes, not a live socket
+        reader. ``decode_unicode=True`` yields text chunks instead.
+        """
+        if chunk_size is None or chunk_size <= 0:
+            chunk_size = 65536
+        body = self.content
+        for start in range(0, len(body), chunk_size):
+            piece = body[start:start + chunk_size]
+            yield piece.decode("utf-8", "replace") if decode_unicode else piece
+
+    def iter_lines(self, chunk_size: int = 65536, decode_unicode: bool = False, delimiter: str | None = None) -> Any:
+        """The body split into lines, ``delimiter`` defaulting to the line breaks.
+
+        Like requests, a trailing empty line is not yielded.
+        """
+        text = self.content.decode("utf-8", "replace") if decode_unicode or delimiter == "\n" else None
+        if text is None:
+            raw = self.content
+            for line in raw.splitlines():
+                yield line
+            return
+        pieces = text.split(delimiter) if delimiter else text.splitlines()
+        for piece in pieces:
+            if piece == "":
+                continue
+            yield piece
+
     def json(self, **kwargs: Any) -> Any:
         return _json.loads(self.text, **kwargs)
 

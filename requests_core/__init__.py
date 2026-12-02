@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json as _json
 import time
+from http.cookiejar import Cookie, CookieJar
 from typing import Any, Iterable, Mapping, Sequence
 
 from ._encode import encode_basic_auth, encode_cookie_header, encode_form, encode_multipart
@@ -86,6 +87,27 @@ def http3_get(profile: str, addr: str, host: str, path: str = "/") -> Response:
     return Response(default_library().http3_get(profile, addr, host, path))
 
 
+_KIB = 1024
+_SUFFIXES = (("kb", _KIB), ("mb", _KIB ** 2), ("gb", _KIB ** 3),
+             ("k", _KIB), ("m", _KIB ** 2), ("g", _KIB ** 3), ("b", 1))
+
+
+def _response_limit(value: Any) -> int | None:
+    """A curl-style ``max_filesize`` bound in bytes: ``1000``, ``"1000"`` or ``"2K"``/``"3M"``.
+
+    ``0`` (the curl default) means no limit.
+    """
+    if value is None or value == 0 or value == "0":
+        return None
+    if isinstance(value, int):
+        return value
+    text = str(value).strip().lower()
+    for suffix, scale in _SUFFIXES:
+        if text.endswith(suffix) and len(text) > len(suffix):
+            return int(float(text[: -len(suffix)]) * scale)
+    return int(text)
+
+
 def _encode_body(body: Any) -> bytes | None:
     if body is None:
         return None
@@ -120,6 +142,63 @@ def _header_pairs(headers: Mapping[str, Any] | Iterable[Sequence[str]] | None) -
     return [[str(name), str(value)] for name, value in headers]
 
 
+class _CookieJar:
+    """A per-session cookie store on top of :class:`http.cookiejar.CookieJar`.
+
+    The engine's own jar carries the cookies it received; this one holds what
+    the caller supplied (a requests-style jar, a ``curl_cffi.Cookies``, or a
+    plain dict) and merges it into each request's ``Cookie`` header. Cookies
+    set by a response still travel through the engine's jar, unchanged.
+    """
+
+    def __init__(self, source: Any = None) -> None:
+        self._jar = CookieJar()
+        if source is not None:
+            self.update(source)
+
+    def update(self, source: Any) -> "_CookieJar":
+        if isinstance(source, CookieJar):
+            for cookie in source:
+                self._jar.set_cookie(cookie)
+        elif isinstance(source, Mapping):
+            for name, value in source.items():
+                self._jar.set_cookie(_plain_cookie(str(name), str(value)))
+        else:
+            for name, value in source.items():
+                self._jar.set_cookie(_plain_cookie(str(name), str(value)))
+        return self
+
+    def merge(self, request_cookies: Any) -> dict[str, str]:
+        """The jar's cookies, overlaid with the per-request ones."""
+        merged = {cookie.name: cookie.value for cookie in self._jar}
+        if request_cookies is None:
+            return merged
+        if isinstance(request_cookies, Mapping):
+            merged.update({str(name): str(value) for name, value in request_cookies.items()})
+            return merged
+        try:
+            items = request_cookies.items()
+        except AttributeError:
+            items = request_cookies
+        merged.update({str(name): str(value) for name, value in items})
+        return merged
+
+
+def _plain_cookie(name: str, value: str) -> Cookie:
+    """A domain-less cookie: it applies to every request of this session."""
+    return Cookie(0, name, value, None, False, "", False, False, "/", True, False, None,
+                  True, None, None, {})
+
+
+def _check_filesize(response: "Response", limit: int | None) -> None:
+    """Reject a response whose decoded body exceeds a curl-style ``max_filesize``."""
+    if limit is None or len(response.content) <= limit:
+        return
+    raise ResponseError(
+        f"response body is {len(response.content)} bytes, above the {limit}-byte limit "
+        "(max_filesize)")
+
+
 class Session:
     """A client handle for one profile, reusing connections and cookies.
 
@@ -133,7 +212,8 @@ class Session:
                  proxy: str | None = None, headers: Mapping[str, Any] | None = None,
                  http1: bool = False, follow_safe: bool = False,
                  base_url: str | None = None, retry: int = 0,
-                 raise_for_status: bool = False, proxy_auth: Any = None) -> None:
+                 raise_for_status: bool = False, proxy_auth: Any = None,
+                 max_filesize: Any = 0, cookies: Any = None) -> None:
         # `verify=False` is ABI 3's `insecure` key: the connector skips the
         # certificate chain and hostname checks, the ClientHello is unchanged.
         options: dict[str, Any] = {}
@@ -160,6 +240,8 @@ class Session:
         self.base_url = base_url.rstrip("/") if base_url else None
         self.retry = max(0, int(retry or 0))
         self.raise_for_status = raise_for_status
+        self.max_filesize = _response_limit(max_filesize)
+        self.cookies = _CookieJar(cookies)
         self.profile = profile
         self._lib = library or default_library()
         self._handle = Handle(self._lib, profile, options or None)
@@ -177,14 +259,24 @@ class Session:
                 auth: Any = None, allow_redirects: bool = True,
                 retry: int | None = None, raise_for_status: bool | None = None,
                 timeout: float | None = None,
-                stream: bool = False) -> Response:
+                stream: bool = False, max_filesize: Any = None) -> Response:
         method = method.upper()
         url = self._full_url(url)
         url = _with_params(url, params)
         attempts = self.retry if retry is None else max(0, int(retry))
         if stream:
             return self._stream_request(method, url, headers=headers, body=body,
-                                        json=json, data=data, files=files, cookies=cookies, auth=auth)
+                                        json=json, data=data, files=files, cookies=cookies, auth=auth,
+                                        max_filesize=_response_limit(max_filesize))
+        if max_filesize == 0 or max_filesize == "0":
+            max_filesize = None
+        elif max_filesize is not None:
+            max_filesize = _response_limit(max_filesize)
+        if max_filesize is None:
+            max_filesize = self.max_filesize
+        jar_cookies = self.cookies.merge(None)
+        if jar_cookies:
+            cookies = self.cookies.merge(cookies)
 
         response = None
         last_error: ResponseError | None = None
@@ -210,6 +302,7 @@ class Session:
             # Surface the engine's own message so the cause (blocked redirect,
             # bad URL, refused connection) is not lost in a generic string.
             raise last_error or ResponseError("request failed")
+        _check_filesize(response, max_filesize)
         if raise_for_status is None:
             raise_for_status = self.raise_for_status
         if raise_for_status:
@@ -292,7 +385,7 @@ class Session:
             temp.close()
 
     def _stream_request(self, method: str, url: str, *, headers, body, json, data, files,
-                        cookies, auth) -> Response:
+                        cookies, auth, max_filesize: int | None = None) -> Response:
         """One request through ABI 3's chunk callback.
 
         The head arrives before the body; the body is decoded as it streams in,
@@ -326,6 +419,7 @@ class Session:
         activity = self._handle.activity()
         response.cookies = _parse_cookie_changes(activity.get("cookies", []))
         response.redirects = list(activity.get("redirects", []))
+        _check_filesize(response, max_filesize)
         return response
 
     def websocket(self, url: str, *, headers: Mapping[str, Any] | None = None) -> "WebSocket":
@@ -334,7 +428,7 @@ class Session:
         The handshake carries the profile's ClientHello and the preset's
         WebSocket headers, so the upgrade looks like the emulated client's.
         """
-        self._handle.websocket_open(url)
+        self._handle.websocket_open(url, headers=_header_pairs(headers))
         return WebSocket(self._handle)
 
     def get(self, url: str, **kwargs: Any) -> Response:
@@ -502,12 +596,14 @@ def _parse_cookie_changes(lines: Iterable[str]) -> list[dict[str, Any]]:
 def request(method: str, url: str, **kwargs: Any) -> Response:
     """Send one request with a short-lived session built from the priming kwargs.
 
-    ``profile`` defaults to ``chrome150``; ``timeout``, ``verify``, ``proxy``
-    and ``http1`` configure the handle; everything else is per-request.
+    ``profile`` defaults to ``chrome150``; ``timeout``, ``verify``, ``proxy``,
+    ``proxy_auth``, ``http1``, ``follow_safe``, ``max_filesize`` and
+    ``cookies`` configure the session handle; everything else is per-request.
     """
     session_kwargs = {key: kwargs.pop(key) for key in
                       ("profile", "verify", "proxy", "proxy_auth", "http1",
-                       "follow_safe", "base_url", "retry", "raise_for_status", "timeout")
+                       "follow_safe", "base_url", "retry", "raise_for_status", "timeout",
+                       "max_filesize", "cookies")
                       if key in kwargs}
     with Session(**session_kwargs) as session:
         return session.request(method, url, **kwargs)
