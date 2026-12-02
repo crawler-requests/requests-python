@@ -125,3 +125,10 @@ def test_default_headers_false_drops_the_preset_headers(server):
 def test_impersonate_no_flag_drops_the_preset_headers(server):
     echo = rc.get(f"{server.base}/echo", impersonate="chrome150:no").json()["headers"]
     assert sorted(echo) == ["host"]
+
+def test_session_options_report_the_handle_settings(server):
+    with rc.Session(timeout=5, verify=False, interface="lo") as session:
+        options = session.options()
+        assert options["timeout_ms"] == 5000
+        assert options["insecure"] is True
+        assert options["interface"] == "lo"

@@ -284,6 +284,7 @@ _BUILTIN_SIGNATURES = {
     "rci_request_with_options": (ctypes.c_void_p,
                                  [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p], True),
     "rci_client_cookies": (ctypes.c_void_p, [ctypes.c_void_p], True),
+    "rci_client_options": (ctypes.c_void_p, [ctypes.c_void_p], True),
     # ABI 3: streaming and WebSocket.
     "rci_request_stream": (ctypes.c_void_p,
                            [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p,
@@ -522,6 +523,12 @@ class Handle:
         reply = self._lib._take(self._lib.dll.rci_request_with_options(
             self._handle, method.encode(), url.encode(), payload.encode() if payload is not None else None))
         return reply
+
+    def options(self) -> dict[str, Any]:
+        """The settings this handle was built with (ABI 4's ``rci_client_options``)."""
+        self._check()
+        reply = self._lib._take(self._lib.dll.rci_client_options(self._handle))
+        return reply.get("options", {})
 
     def cookies(self) -> list[dict[str, Any]]:
         """The cookie jar of this handle (ABI 4's ``rci_client_cookies``)."""

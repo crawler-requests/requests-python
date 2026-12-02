@@ -66,13 +66,13 @@
     },
     {
       "path": "x86_64-unknown-linux-gnu/librust_curl_impersonate_ffi.so",
-      "sha256": "8981d56b56a91a693e33bd7e2fb5089730b61d06a27f2613669de55ab5963287",
-      "bytes": 10880992
+      "sha256": "b4add3be97f5daff2257d36aedc4aadd628d1f8322f8abadb52f02fc994b332e",
+      "bytes": 10880256
     },
     {
       "path": "x86_64-unknown-linux-gnu/rci.h",
-      "sha256": "721f614d1e44df728e0ece64f72afbf3642ea6c9918a5d0d5deeef61e94ae5f2",
-      "bytes": 13639
+      "sha256": "f4bce690b292cddfe52e9b31bd3e2122d11a93b3b89498263bb046051b17db73",
+      "bytes": 16330
     },
     {
       "path": "x86_64-unknown-linux-musl/librust_curl_impersonate_ffi.so",
@@ -86,13 +86,13 @@
     },
     {
       "path": "abi-lock.json",
-      "sha256": "de2223e888f6ebdfe09d76f021db92279dd94700913ea980b364db91877aca4d",
-      "bytes": 4331
+      "sha256": "f51a965598af6db3a5baa743dee52761826b4618b2875c49f24f092f498cd49b",
+      "bytes": 4488
     },
     {
       "path": "abi-shapes.json",
-      "sha256": "f2cafb20f0d539de12badbefd3e603303e71b975af26e6d500669324db2c7b09",
-      "bytes": 1637
+      "sha256": "32edcc834490d9071a62c55febac267824fa13f0dd3c6cb538fca0376463d4a8",
+      "bytes": 1691
     }
   ],
   "notes": "regenerate with scripts/native_versions.py refresh; do not edit by hand"

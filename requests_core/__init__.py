@@ -638,6 +638,10 @@ class Session:
         """The engine's cookie jar: name, value, domain, path, secure, http_only, expires."""
         return self._handle.cookies()
 
+    def options(self) -> dict[str, Any]:
+        """The settings this session's handle was built with."""
+        return self._handle.options()
+
     def close(self) -> None:
         self._handle.close()
 

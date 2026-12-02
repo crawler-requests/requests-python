@@ -115,7 +115,8 @@ certificate for mTLS, curl's `CURLOPT_SSLCERT`/`CURLOPT_SSLKEY`.
   `Response` also carries `elapsed_ms`, `elapsed`, `download_size`,
   `primary_ip` and `primary_port`.
 - `Session.cookie_jar()` returns the engine's jar with each cookie's
-  attributes (name, value, domain, path, secure, http_only, expires).
+  attributes (name, value, domain, path, secure, http_only, expires);
+  `Session.options()` reports the handle's settings.
 - `Response` exposes `status_code`, `http_version`, `url`, `headers`
   (case-insensitive), `text`, `content`, `json()`, `iter_content()`,
   `iter_lines()`, `raise_for_status()`, `ok`, `cookies`, `redirects`. A
