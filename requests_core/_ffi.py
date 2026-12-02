@@ -527,9 +527,11 @@ class Handle:
 
     def websocket_send(self, payload: bytes, binary: bool = True) -> None:
         self._check()
-        buffer = ctypes.create_string_buffer(payload, len(payload))
+        # `length` bytes, not a NUL-terminated string: the engine reads exactly
+        # `length` bytes, so an embedded NUL travels unchanged.
+        buffer = ctypes.create_string_buffer(payload, len(payload)) if payload else None
         reply = self._lib._take(self._lib.dll.rci_websocket_send(
-            self._handle, ctypes.cast(buffer, ctypes.c_void_p), len(payload), binary))
+            self._handle, ctypes.cast(buffer, ctypes.c_void_p) if buffer else None, len(payload), binary))
         if "error" in reply:
             raise RciError(reply["error"])
 
