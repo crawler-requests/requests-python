@@ -66,13 +66,13 @@
     },
     {
       "path": "x86_64-unknown-linux-gnu/librust_curl_impersonate_ffi.so",
-      "sha256": "84be2af9623690cddd185188145fee2db06d8289359eb01790a1cd6be9d57368",
-      "bytes": 10916960
+      "sha256": "bd7387805df9e9b51daf2ae5716eb2600890c0267ab9eb7cc7b948d67f8f7981",
+      "bytes": 10921632
     },
     {
       "path": "x86_64-unknown-linux-gnu/rci.h",
-      "sha256": "f4bce690b292cddfe52e9b31bd3e2122d11a93b3b89498263bb046051b17db73",
-      "bytes": 16330
+      "sha256": "494f9af493eaea50b6a7f527b8a61d61a5d8e080acd103cb0fb88930e610e87c",
+      "bytes": 16649
     },
     {
       "path": "x86_64-unknown-linux-musl/librust_curl_impersonate_ffi.so",
