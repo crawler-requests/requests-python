@@ -62,6 +62,10 @@ Session(profile=..., timeout=..., verify=..., proxy=..., proxy_auth=...,
         cert=...)
 ```
 
+`ja3="771,4865-...,..."` 用 JA3 字符串（其中的 cipher、曲线与扩展顺序覆盖在
+`chrome150` 之上）注册一条指纹记录，并用它发这一次请求；`impersonate="chrome150:no"`
+选中一个预设但不带它自己的默认头，对应 curl 的 `--impersonate` 开关。
+
 `interface="enp5s0"` 把出站 socket 绑到指定网卡（curl 的 `CURLOPT_INTERFACE`）；
 `cert="client.p12"`（或 `cert=("client.p12", "密码")`）用于 mTLS 客户端证书，对应
 curl 的 `CURLOPT_SSLCERT`/`CURLOPT_SSLKEY`。
@@ -71,7 +75,9 @@ curl 的 `CURLOPT_SSLCERT`/`CURLOPT_SSLKEY`。
   `files`（multipart，二进制安全）、`params`、`cookies`、`auth`（Basic）、
   `allow_redirects`、`retry`、`raise_for_status`、`timeout`、`stream`、
   `max_filesize`、`referer`、`accept_encoding`、`default_encoding`、
-  `discard_cookies`、`content_callback`、`max_redirects`、`http_version`。
+  `discard_cookies`、`content_callback`、`max_redirects`、`http_version`、
+  `proxies`/`proxy`/`proxy_auth`、`verify`、`interface`、`cert`、`impersonate`、
+  `ja3`。
   默认跟随重定向；`allow_redirects=False` 在第一个响应处停下，`follow_safe=True`
   还会拒绝跳转到私网地址。
 - `Session(verify=False)` 等价于 curl 的 `-k`：不校验证书链和主机名；其余一切（包括

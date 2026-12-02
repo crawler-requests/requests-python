@@ -234,7 +234,8 @@ class Session:
                  base_url: str | None = None, retry: int = 0,
                  raise_for_status: bool = False, proxy_auth: Any = None,
                  max_filesize: Any = 0, cookies: Any = None,
-                 interface: str | None = None, cert: Any = None) -> None:
+                 interface: str | None = None, cert: Any = None,
+                 _pkcs12: tuple[str, str] | None = None) -> None:
         # `verify=False` is ABI 3's `insecure` key: the connector skips the
         # certificate chain and hostname checks, the ClientHello is unchanged.
         options: dict[str, Any] = {}
@@ -246,7 +247,11 @@ class Session:
             proxy = _proxy_with_credentials(proxy, user, password)
         if interface is not None:
             options["interface"] = interface
-        if cert is not None:
+        if _pkcs12 is not None:
+            options["pkcs12_base64"], password = _pkcs12
+            if password:
+                options["pkcs12_password"] = password
+        elif cert is not None:
             _cert_option(options, cert)
         if timeout is not None:
             options["timeout_ms"] = int(timeout * 1000)
@@ -288,7 +293,11 @@ class Session:
                 referer: str | None = None, accept_encoding: str | None = None,
                 default_encoding: Any = "utf-8", discard_cookies: bool = False,
                 content_callback: Any = None, max_redirects: int | None = None,
-                http_version: str | None = None) -> Response:
+                http_version: str | None = None, proxies: Any = None,
+                proxy: str | None = None, proxy_auth: Any = None,
+                verify: bool | None = None, impersonate: str | None = None,
+                interface: str | None = None, cert: Any = None,
+                ja3: str | None = None) -> Response:
         method = method.upper()
         url = self._full_url(url)
         url = _with_params(url, params)
@@ -303,6 +312,22 @@ class Session:
             # request call can force HTTP/1.1 and nothing else.
             if str(http_version).lower() in ("v1", "1.1", "http/1.1", "http1"):
                 self._request_options["http1_only"] = True
+        # A per-request proxy, verify flag or profile rebuilds the handle for
+        # that one request (the ABI fixes them when the handle is created),
+        # then the session's own handle comes back.
+        overrides = _handle_overrides(proxies, proxy, proxy_auth, verify, impersonate,
+                                      interface, cert)
+        if ja3 is not None:
+            overrides["_ja3"] = str(ja3)
+        if overrides:
+            return self._request_on_temp_handle(overrides, method, url, headers=headers,
+                                                body=body, json=json, data=data, files=files,
+                                                cookies=cookies, auth=auth,
+                                                stream=stream, max_filesize=max_filesize,
+                                                default_encoding=default_encoding,
+                                                content_callback=content_callback,
+                                                attempts=attempts, retry=retry,
+                                                raise_for_status=raise_for_status)
         if stream:
             return self._stream_request(method, url, headers=headers, body=body,
                                         json=json, data=data, files=files, cookies=cookies, auth=auth,
@@ -351,6 +376,40 @@ class Session:
         if raise_for_status:
             response.raise_for_status()
         return response
+
+    def _request_on_temp_handle(self, overrides: dict[str, Any], method: str, url: str, *,
+                                headers, body, json, data, files, cookies, auth, stream,
+                                max_filesize, default_encoding, content_callback,
+                                attempts, retry, raise_for_status) -> Response:
+        """One request on a handle built from this session's options plus overrides.
+
+        The override applies to this request only; the session's own handle is
+        left untouched, so its cookie jar and connections survive.
+        """
+        ja3 = overrides.pop("_ja3", None)
+        options = {**(self._options_without_follow() or {}), **overrides}
+        profile = overrides.get("impersonate") or self.profile
+        if ja3 is not None:
+            record = ja3_record(ja3)
+            try:
+                self._lib.load_fingerprints(record)
+            except RciError:
+                pass  # the same JA3 was registered by an earlier request
+            profile = record["name"]
+        temp = Session(profile=profile, library=self._lib,
+                       cookies=self.cookies.merge(None),
+                       max_filesize=self.max_filesize, **_session_kwargs(options))
+        try:
+            return temp.request(method, url, headers=headers, body=body, json=json,
+                                data=data, files=files, cookies=cookies, auth=auth,
+                                retry=retry if retry is not None else attempts,
+                                raise_for_status=raise_for_status,
+                                timeout=self._request_timeout,
+                                stream=stream, max_filesize=max_filesize,
+                                default_encoding=default_encoding,
+                                content_callback=content_callback)
+        finally:
+            temp.close()
 
     def _prepare(self, headers, body, json, data, files, cookies, auth) -> tuple[dict[str, Any], Any, bool]:
         """Assemble the per-request headers and body shared by every send path.
@@ -632,6 +691,129 @@ class WebSocket:
 
     def __exit__(self, *_exc: Any) -> None:
         self.close()
+
+
+def _session_kwargs(options: Mapping[str, Any]) -> dict[str, Any]:
+    """The Session kwargs an options dict stands for (the inverse of the ctor)."""
+    kwargs: dict[str, Any] = {}
+    if "timeout_ms" in options:
+        kwargs["timeout"] = options["timeout_ms"] / 1000
+    if "proxy" in options:
+        kwargs["proxy"] = options["proxy"]
+    if options.get("http1_only"):
+        kwargs["http1"] = True
+    if options.get("headers"):
+        kwargs["headers"] = dict(options["headers"])
+    if options.get("follow_safe") is not None:
+        kwargs["follow_safe"] = options["follow_safe"]
+    if options.get("insecure"):
+        kwargs["verify"] = False
+    if options.get("interface") is not None:
+        kwargs["interface"] = options["interface"]
+    if options.get("pkcs12_base64") is not None:
+        # The path is gone by now; hand the Session the decoded pair instead.
+        kwargs["_pkcs12"] = (options["pkcs12_base64"], options.get("pkcs12_password", ""))
+    return kwargs
+
+
+def _handle_overrides(proxies: Any, proxy: Any, proxy_auth: Any, verify: Any,
+                      impersonate: str | None, interface: str | None = None,
+                      cert: Any = None) -> dict[str, Any]:
+    """The options a per-request override rebuilds a handle with."""
+    overrides: dict[str, Any] = {}
+    chosen = proxy
+    if chosen is None and proxies is not None:
+        chosen = _pick_proxy(proxies)
+    if chosen is not None:
+        if proxy_auth is not None:
+            user, password = (proxy_auth if isinstance(proxy_auth, (tuple, list))
+                              else (proxy_auth, None))
+            chosen = _proxy_with_credentials(chosen, user, password)
+        overrides["proxy"] = chosen
+    if verify is not None and not verify:
+        overrides["insecure"] = True
+    if interface is not None:
+        overrides["interface"] = interface
+    if cert is not None:
+        _cert_option(overrides, cert)
+    return overrides
+
+
+_CHACHA20 = "TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256:TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256"
+
+
+def ja3_record(ja3: str, name: str | None = None) -> dict[str, Any]:
+    """A fingerprint record whose TLS lists are the ones a JA3 string names.
+
+    A JA3 string carries the TLS version, the cipher ids, the extension ids,
+    the elliptic-curve ids and the point formats. Ciphers, curves and the
+    extension set map onto the engine's record fields; the extensions the
+    engine drives itself (ALPN, SNI, key share, padding) are left to the
+    preset the record copies. The record extends ``chrome150`` so it keeps a
+    browser's protocol shape and only swaps the lists a JA3 controls.
+    """
+    parts = ja3.strip().split(",")
+    if len(parts) < 5:
+        raise ValueError("a JA3 string has 5 comma-separated fields")
+    if parts[0] not in ("769", "770", "771", "772", "772") and parts[0] not in ("0x0301", "0x0302", "0x0303"):
+        pass  # any version field is accepted; only the record's own order uses it
+    ciphers = _ja3_ciphers([int(item) for item in parts[1].split("-") if item])
+    curves = _ja3_curves([int(item) for item in parts[3].split("-") if item])
+    extensions = [int(item) for item in parts[2].split("-") if item]
+    return {
+        "name": name or _ja3_name(parts),
+        "extends": "chrome150",
+        "family": "custom",
+        "platform": "",
+        "source": f"ja3 {ja3}",
+        "tls": {"ciphers": ":".join(ciphers), "curves": ":".join(curves),
+                "extension_order": "-".join(str(item) for item in extensions)},
+    }
+
+
+def _ja3_name(parts: list[str]) -> str:
+    import hashlib
+    digest = hashlib.sha1(",".join(parts).encode()).hexdigest()[:12]
+    return f"ja3_{digest}"
+
+
+_j3_gcm = {0xC02B: "TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256", 0xC02F: "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256",
+           0xC02C: "TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384", 0xC030: "TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384"}
+_j3_chacha = {0xCCA9: "TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256",
+              0xCCA8: "TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256"}
+_j3_tls13 = {0x1301: "TLS_AES_128_GCM_SHA256", 0x1302: "TLS_AES_256_GCM_SHA384",
+             0x1303: "TLS_CHACHA20_POLY1305_SHA256"}
+_j3_cbc = {0xC009: "TLS_ECDHE_ECDSA_WITH_AES_128_CBC_SHA", 0xC00A: "TLS_ECDHE_ECDSA_WITH_AES_256_CBC_SHA",
+           0xC013: "TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA", 0xC014: "TLS_ECDHE_RSA_WITH_AES_256_CBC_SHA"}
+_j3_curves = {0x0017: "P-256", 0x0018: "P-384", 0x0019: "P-521", 0x001D: "X25519", 0x001E: "X448",
+              0x11EC: "X25519MLKEM768"}
+
+
+def _ja3_ciphers(ids: list[int]) -> list[str]:
+    """The names the engine knows for a JA3 cipher list; unknown ids are left out."""
+    names = {**_j3_gcm, **_j3_chacha, **_j3_tls13, **_j3_cbc}
+    return [names[item] for item in ids if item in names]
+
+
+def _ja3_curves(ids: list[int]) -> list[str]:
+    return [_j3_curves[item] for item in ids if item in _j3_curves]
+
+
+def _pick_proxy(proxies: Any) -> str | None:
+    """The proxy for the URL scheme a request is about to use.
+
+    ``proxies`` is requests-shaped: a URL string, or a mapping whose keys are
+    schemes.  Only http/https are understood; anything else falls back to the
+    ``http``/``https`` entry, matching requests' own precedence.
+    """
+    if isinstance(proxies, str):
+        return proxies
+    if isinstance(proxies, Mapping):
+        for scheme in ("https", "http"):
+            if scheme in proxies and proxies[scheme]:
+                return str(proxies[scheme])
+        return None
+    return None
 
 
 def _cert_option(options: dict[str, Any], cert: Any) -> None:

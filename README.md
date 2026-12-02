@@ -68,6 +68,11 @@ Session(profile=..., timeout=..., verify=..., proxy=..., proxy_auth=...,
         cert=...)
 ```
 
+`ja3="771,4865-...,..."` registers a fingerprint record built from the JA3
+string (its cipher ids, curve ids and extension order overlaid on `chrome150`)
+and sends that request with it; `impersonate="chrome150:no"` selects a preset
+without its own default headers, curl's `--impersonate` flag.
+
 `interface="enp5s0"` binds outbound sockets to a NIC (curl's `CURLOPT_INTERFACE`);
 `cert="client.p12"` (or `cert=("client.p12", "passphrase")`) presents a client
 certificate for mTLS, curl's `CURLOPT_SSLCERT`/`CURLOPT_SSLKEY`.
@@ -78,7 +83,9 @@ certificate for mTLS, curl's `CURLOPT_SSLCERT`/`CURLOPT_SSLKEY`.
   `files` (multipart, binary-safe), `params`, `cookies`, `auth` (Basic),
   `allow_redirects`, `retry`, `raise_for_status`, `timeout`, `stream`,
   `max_filesize`, `referer`, `accept_encoding`, `default_encoding`,
-  `discard_cookies`, `content_callback`, `max_redirects`, `http_version`.
+  `discard_cookies`, `content_callback`, `max_redirects`, `http_version`,
+  `proxies`/`proxy`/`proxy_auth`, `verify`, `interface`, `cert`, `impersonate`,
+  `ja3`.
   Redirects are followed by default; `allow_redirects=False` stops at the
   first response, `follow_safe=True` also refuses redirects to private
   addresses.

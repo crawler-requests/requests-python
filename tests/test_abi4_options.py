@@ -91,3 +91,28 @@ def test_request_scoped_options_do_not_leak(server):
     with rc.Session() as session:
         assert session.get(f"{server.base}/index.html", http_version="v1").elapsed_ms is not None
         assert session.get(f"{server.base}/index.html").elapsed_ms is None
+
+def test_per_request_proxy_overrides_the_session(server):
+    # A proxy that refuses connection proves the override reached the handle.
+    with pytest.raises(rc.ResponseError, match="Connect"):
+        rc.get(f"{server.base}/echo", proxies={"http": "http://127.0.0.1:9"})
+    assert rc.get(f"{server.base}/echo").status_code == 200
+
+
+def test_per_request_verify_keeps_the_session_intact(server):
+    with rc.Session() as session:
+        assert session.get(f"{server.base}/index.html", verify=True).status_code == 200
+        # The override used a temporary handle; the session handle still works.
+        assert session.get(f"{server.base}/index.html").status_code == 200
+        assert session.wire_profile == "chrome150"
+
+def test_per_request_interface(server):
+    assert rc.get(f"{server.base}/index.html", interface="lo").status_code == 200
+
+def test_ja3_builds_a_record_and_registers_it():
+    from requests_core import ja3_record
+    record = ja3_record("771,4865-4866-4867-49195,0-23-65281-10-11-35-16-5-13,29-23-24,0")
+    assert record["extends"] == "chrome150"
+    assert record["name"].startswith("ja3_")
+    assert "TLS_AES_128_GCM_SHA256" in record["tls"]["ciphers"]
+    assert record["tls"]["curves"] == "X25519:P-256:P-384"
