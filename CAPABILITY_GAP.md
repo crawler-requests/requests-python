@@ -47,6 +47,30 @@
 | 引擎 cookie jar（带属性） | **native**（ABI 4 `rci_client_cookies`） | ✅ 已实现（`Session.cookie_jar()`） | 无 |
 | CLI | 请求级 | ❌ | 纯 Python |
 
+## Python `request()` 参数与 curl_cffi 的逐项对比（2026-12-03）
+
+`curl_cffi.requests.Session.request` 共 32 个参数，本包覆盖 15 个；下面是 17 个未接的
+每一项以及为什么：
+
+| 参数 | 归属 | 接入方式 | 状态 |
+|---|---|---|---|
+| `proxies` / `proxy` / `proxy_auth` | 请求级（会话选项） | `Session(proxy=, proxy_auth=)` 已有，逐请求需重建 handle | 可选补齐 |
+| `verify` | 会话选项 | `Session(verify=False)` 已有，逐请求同上 | 可选补齐 |
+| `max_redirects` | 请求级 | ABI 4 的 `rci_request_with_options` 里没有这个键 | 需扩 ABI 4 请求选项 |
+| `interface` | 会话选项 | ABI 4 `interface` 键；`Session(interface=)` 待接 | 接参数即可 |
+| `cert` | 会话选项 | ABI 4 `pkcs12_base64`；`Session(cert=p12_path)` 待接 | 接参数即可 |
+| `http_version` | 请求级 | ABI 4 请求选项里没有（只有 handle 级 `http1_only`） | 需扩 ABI |
+| `default_headers` | 请求级 | 引擎的 `header_order`/`base_headers` 没暴露到请求调用 | 需扩 ABI |
+| `accept_encoding` | 请求级 | ✅ 已实现 | 无 |
+| `referer` / `default_encoding` / `quote` / `discard_cookies` / `content_callback` | 请求级 | ✅ 已实现（`quote` 之外的四个） | `quote` 可选 |
+| `max_recv_speed` | **native**（wreq 无限速） | — | 引擎不支持 |
+| `multipart`（CurlMime） | 请求级 | `files=` 已覆盖常见用法；CurlMime 对象不可移植 | 不追 |
+| `ja3` / `akamai` / `perk` / `extra_fp` / `impersonate` | **native** | 引擎只能选 preset；等价能力是 `load_fingerprints` 注册记录 | 不追（见上） |
+
+结论：真正还缺的只有 5 项——`max_redirects`、`http_version`、`default_headers`、会话级
+`interface`/`cert` 的 Python 包装、`max_recv_speed`（引擎不支持）；其余要么已实现，要么
+是 curl_cffi 自己的对象模型（`CurlMime`、`quote`），没有对齐价值。
+
 ## 结论：能抄的抄，抄不了的扩 ABI
 
 - **纯 Python 已落地（第一、二批）**：表单、multipart、cookies、auth、`base_url`、每请求头合并、`retry`、`raise_for_status` 开关、`proxy_auth`。共 32 项测试（`tests/test_encoders.py` + `tests/test_session_extras.py`）。
