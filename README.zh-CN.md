@@ -27,7 +27,7 @@ print(echo["tls"]["ja4"])                 # t13d1516h2_8daaf6152771_d8a2da3f94cd
 | 访问原生代码的方式 | 进程内 `ctypes` 加载每个平台一份动态库 | 进程内 cffi 加载 libcurl |
 | 可选指纹 | 48 个 curl-impersonate 预设 **加上**约 290 条从真实浏览器/运行时进程抓取的指纹库记录（Chromium 156–160、Firefox 158–162、Go、Java、Node、curl ……） | curl-impersonate 预设 |
 | 新增指纹 | 运行时注册 JSON 记录（`load_fingerprints`），或直接改库 | 重新编译 libcurl |
-| 与其它语言打通 | 一份 C ABI（`rci.h`，22 个函数），Java、Go、Node、PHP、C#、Ruby、Dart 绑定都读同一份头文件 | 只有自己的 Python 绑定 |
+| 与其它语言打通 | 一份 C ABI（`rci.h`，24 个函数），Java、Go、Node、PHP、C#、Ruby、Dart 绑定都读同一份头文件 | 只有自己的 Python 绑定 |
 
 两者都对能力边界诚实：Rust 引擎的 ClientHello 由 BoringSSL 发出，抓包里有、BoringSSL
 发不出的扩展会写进记录的 `deviation`，而不是悄悄丢掉。
@@ -127,7 +127,7 @@ Session(profile=..., timeout=..., verify=..., proxy=..., proxy_auth=...,
 
 引擎发布两份机器可读文件，随库一起 vendored：
 
-- `abi-lock.json`——全部 22 个 `rci_*` 函数的精确 C 签名，以及每个函数进入契约时的 ABI 版本；
+- `abi-lock.json`——全部 24 个 `rci_*` 函数的精确 C 签名，以及每个函数进入契约时的 ABI 版本；
 - `abi-shapes.json`——每个结构化 JSON 返回值冻结的键集合。
 
 加载时 `requests_core/_contract.py` 用这两份文件校验 ctypes 层：锁里的每个函数都必须

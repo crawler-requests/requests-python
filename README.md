@@ -30,7 +30,7 @@ packaging:
 | How the native code is reached | in-process `ctypes` to one shared library per platform | in-process cffi to libcurl |
 | Presets | the 48 curl-impersonate presets **plus** ~290 fingerprint-library records captured from real browser and runtime processes (Chromium 156–160, Firefox 158–162, Go, Java, Node, curl, …) | the curl-impersonate presets |
 | Adding a fingerprint | register a JSON record at runtime (`load_fingerprints`), or edit the library | rebuild libcurl |
-| Wiring with other languages | one C ABI (`rci.h`, 22 functions) read by Java, Go, Node, PHP, C#, Ruby and Dart bindings | its own Python bindings only |
+| Wiring with other languages | one C ABI (`rci.h`, 24 functions) read by Java, Go, Node, PHP, C#, Ruby and Dart bindings | its own Python bindings only |
 
 Both are honest about limits: the Rust engine's ClientHello is BoringSSL's, so
 a captured extension BoringSSL cannot send is listed in the record's
@@ -145,7 +145,7 @@ Surfaced rather than papered over:
 
 The engine publishes two machine-readable files, vendored next to the library:
 
-- `abi-lock.json` — all 22 `rci_*` functions with their exact C signatures and
+- `abi-lock.json` — all 24 `rci_*` functions with their exact C signatures and
   the ABI version each arrived in;
 - `abi-shapes.json` — the frozen key set of every structured JSON return.
 
