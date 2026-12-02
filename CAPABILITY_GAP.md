@@ -81,7 +81,8 @@ content_callback impersonate ja3 default_headers default_encoding http_version
 interface cert stream max_filesize discard_cookies`（32 个 curl_cffi 参数里覆盖 27）。
 
 仍未在 Python 侧接线的只剩 curl_cffi 自己的对象模型与引擎真没有的能力：
-- `extra_fp` / `perk`：引擎以记录字段表达，Python 用 `load_fingerprints` 注册，无同名参数；
+- `extra_fp`：引擎以记录字段表达，Python 用 `load_fingerprints` 注册，无同名参数；
+- `perk`：引擎没有 PERK 解析器，`perk=` 会明确抛 `ValueError`；
 - `multipart`（`CurlMime`）与 `quote`：属于 curl_cffi 的对象模型；
 - `max_recv_speed`：wreq 没有限速开关。
 
