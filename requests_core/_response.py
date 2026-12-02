@@ -1,0 +1,96 @@
+"""Response object returned by every request entry point."""
+from __future__ import annotations
+
+import json as _json
+from http.client import responses as _reason_phrases
+from typing import Any
+
+from ._structures import CaseInsensitiveDict
+
+
+class Response:
+    """A single HTTP response.
+
+    The native engine returns the final URL, the status, the HTTP version, the
+    header list and the body. A body that is not valid UTF-8 travels back as
+    lowercase hex, so ``content`` decodes it while ``text`` exposes the UTF-8
+    form.
+    """
+
+    def __init__(self, reply: dict[str, Any]) -> None:
+        if "error" in reply:
+            raise ResponseError(str(reply["error"]))
+        self.url: str = reply.get("url", "")
+        self.status_code: int = int(reply.get("status", 0))
+        self.http_version: str = reply.get("version", "")
+        self.reason: str = _reason_phrases.get(self.status_code, "")
+        self.headers = CaseInsensitiveDict()
+        for name, value in reply.get("headers", []):
+            existing = self.headers.get(name)
+            # Multiple Set-Cookie values arrive as separate pairs; join others
+            # with a comma the way http.client does.
+            if existing is not None and name.lower() != "set-cookie":
+                value = f"{existing}, {value}"
+            self.headers[name] = value
+        self._body_is_text: bool = bool(reply.get("body_is_text", True))
+        self._body_text: str = reply.get("body", "") if self._body_is_text else ""
+        self._body_bytes: bytes | None = None if self._body_is_text else bytes.fromhex(reply.get("body", ""))
+        # Cookies and redirect history are attached by the caller from
+        # rci_client_activity, so the CLI-shaped response fields stay present.
+        self.cookies: list[dict[str, Any]] = []
+        self.redirects: list[str] = []
+        self.raw = b""
+
+    # -- requests-compatible surface ---------------------------------------
+    @property
+    def text(self) -> str:
+        """The body decoded as UTF-8; binary bodies raise. Use ``content``."""
+        if not self._body_is_text:
+            raise ValueError("binary body; use Response.content")
+        return self._body_text
+
+    @property
+    def content(self) -> bytes:
+        """The body as bytes, decoding the hex form of a binary body."""
+        if self._body_bytes is None:
+            self._body_bytes = self._body_text.encode("utf-8")
+        return self._body_bytes
+
+    @property
+    def encoding(self) -> str | None:
+        return "utf-8" if self._body_is_text else None
+
+    def json(self, **kwargs: Any) -> Any:
+        return _json.loads(self.text, **kwargs)
+
+    def raise_for_status(self) -> None:
+        if 400 <= self.status_code < 600:
+            raise HTTPStatusError((self.status_code, self.reason), response=self)
+
+    @property
+    def ok(self) -> bool:
+        return self.status_code < 400
+
+    def __bool__(self) -> bool:
+        return self.ok
+
+    def __enter__(self) -> "Response":
+        return self
+
+    def __exit__(self, *_exc: Any) -> None:
+        return None
+
+    def __repr__(self) -> str:
+        return f"<Response [{self.status_code}]>"
+
+
+class ResponseError(RuntimeError):
+    """The engine reported ``{"error": "..."}`` instead of a response."""
+
+
+class HTTPStatusError(RuntimeError):
+    """Raised by :meth:`Response.raise_for_status` for a 4xx/5xx status."""
+
+    def __init__(self, *args: Any, response: Response) -> None:
+        super().__init__(*args)
+        self.response = response

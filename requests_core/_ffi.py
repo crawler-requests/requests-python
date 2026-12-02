@@ -1,0 +1,477 @@
+"""ctypes binding for the embedded rust-curl-impersonate C ABI (v2).
+
+The native library ships under ``requests_core/native/<platform>/`` and the
+ctypes signatures are read from ``rci.h`` next to it, never typed by hand.
+This layer only wraps the 17 ABI functions; the public, requests-shaped API
+lives in :mod:`requests_core`.
+
+Ownership rules the C ABI forces on ctypes:
+
+- every ``char *`` the library returns is owned by it and must be released
+  with ``rci_string_free``. Those results are declared ``c_void_p`` here,
+  never ``c_char_p``: ctypes copies a ``c_char_p`` result and drops the
+  original pointer, so freeing it would release an address the library never
+  handed out;
+- ``rci_last_error`` returns a ``const char *`` the caller must *not*
+  release, so it stays ``c_char_p``;
+- the client handle is an opaque ``RciClient *`` and is not thread-safe.
+"""
+from __future__ import annotations
+
+import ctypes
+import json
+import os
+import platform
+import re
+import sys
+import warnings
+from typing import Any, Iterator, Sequence
+
+ABI_VERSION = 2
+
+_PLATFORM_TRIPLES = {
+    ("Linux", "x86_64"): "x86_64-unknown-linux-gnu",
+    ("Linux", "aarch64"): "aarch64-unknown-linux-gnu",
+    ("Darwin", "x86_64"): "x86_64-apple-darwin",
+    ("Darwin", "arm64"): "aarch64-apple-darwin",
+    ("Windows", "AMD64"): "x86_64-pc-windows-msvc",
+    ("Windows", "ARM64"): "aarch64-pc-windows-msvc",
+}
+
+
+class RciError(RuntimeError):
+    """An operation the C ABI reported as ``{"error": "..."}``."""
+
+
+def manifest_path() -> str:
+    return os.path.join(native_root(), "MANIFEST.json")
+
+
+def _manifest_abi_version() -> int | None:
+    """The ABI version recorded in the vendored manifest, or None."""
+    try:
+        with open(manifest_path(), encoding="utf-8") as handle:
+            return int(json.load(handle)["abi_version"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def recorded_or_default(recorded: int | None, default: int) -> int:
+    return recorded if recorded is not None else default
+
+
+def _library_name() -> str:
+    """The shared-object file name for this OS's own dynamic loader.
+
+    Linux loads ELF ``.so`` through glibc's ``dlopen``, macOS loads ``.dylib``
+    through ``dyld``, Windows loads ``.dll`` through ``LoadLibrary``. The
+    vendored archive ships one of each; only the matching one is used.
+    """
+    if sys.platform == "darwin":
+        return "librust_curl_impersonate_ffi.dylib"
+    if os.name == "nt":
+        return "rust_curl_impersonate_ffi.dll"
+    return "librust_curl_impersonate_ffi.so"
+
+
+def load_shared_library(path: str) -> ctypes.CDLL:
+    """Open a shared object into this process (never spawn a binary).
+
+    ``ctypes.CDLL`` is the standard bind to the interpreter's own dynamic
+    linker: it calls CPython's ``_ctypes`` extension, which calls the platform
+    loader (``dlopen`` on Linux, ``dyld`` on macOS, ``LoadLibrary`` on
+    Windows). On Windows the library's directory is registered first so the
+    DLL's neighbours resolve the same way the OS expects.
+    """
+    if os.name == "nt" and hasattr(os, "add_dll_directory"):
+        os.add_dll_directory(os.path.dirname(os.path.abspath(path)))
+    return ctypes.CDLL(path)
+
+
+def platform_triple() -> str | None:
+    """The vendored directory name for this interpreter, or None."""
+    triple = _PLATFORM_TRIPLES.get((platform.system(), platform.machine()))
+    if triple:
+        return triple
+    # A musl interpreter on x86_64 still loads the gnu build; accept it as a
+    # fallback only when the exact one is absent (handled in candidate_dirs).
+    return None
+
+
+def native_root() -> str:
+    return os.path.join(os.path.dirname(os.path.abspath(__file__)), "native")
+
+
+def candidate_dirs() -> list[str]:
+    """Search order: explicit override, then this host's vendored library."""
+    directories: list[str] = []
+    for variable in ("REQUESTS_CORE_NATIVE", "RCI_LIB"):
+        override = os.environ.get(variable)
+        if override:
+            directories.append(os.path.dirname(os.path.abspath(override)) if os.path.isfile(override) else override)
+    root = native_root()
+    triple = platform_triple()
+    libc = platform.libc_ver()[0] if platform.system() == "Linux" else ""
+    if triple:
+        exact = os.path.join(root, triple)
+        # A musl interpreter needs the musl build; a glibc build on a musl host
+        # is the one direction that still loads.
+        fallback = os.path.join(root, triple.replace("gnu", "musl")) if "linux-gnu" in triple else None
+        if libc == "musl" and fallback:
+            directories.extend([fallback, exact])
+        else:
+            directories.append(exact)
+            if fallback:
+                directories.append(fallback)
+    return directories
+
+
+def find_library(path: str | None = None) -> tuple[str, str | None]:
+    """Return (library path, rci.h path or None).
+
+    `path` wins, then $REQUESTS_CORE_NATIVE / $RCI_LIB, then the vendored
+    directory for this interpreter.
+    """
+    name = _library_name()
+    explicit = path
+    if explicit:
+        if os.path.isdir(explicit):
+            explicit = os.path.join(explicit, name)
+        if not os.path.exists(explicit):
+            raise RciError(f"no shared library at {explicit}")
+        return explicit, _header_next_to(explicit)
+    for directory in candidate_dirs():
+        candidate = os.path.join(directory, name)
+        if os.path.exists(candidate):
+            return candidate, _header_next_to(candidate)
+    raise RciError(
+        f"{name} not found; set REQUESTS_CORE_NATIVE or pass path=. "
+        f"Tried: {', '.join(candidate_dirs()) or '(no vendored platform for this interpreter)'}"
+    )
+
+
+def _header_next_to(library: str) -> str | None:
+    root = os.path.dirname(os.path.abspath(library))
+    for candidate in (os.path.join(root, "rci.h"),
+                      os.path.join(root, "include", "rci.h"),
+                      os.path.join(root, "..", "include", "rci.h"),
+                      os.path.join(root, "..", "rci.h")):
+        if os.path.exists(candidate):
+            return os.path.normpath(candidate)
+    return None
+
+
+# ---------------------------------------------------------------------------
+# Signature parsing: read rci.h so the declarations cannot drift.
+# ---------------------------------------------------------------------------
+
+_CTYPES = {
+    "void": None,
+    "uint32_t": ctypes.c_uint32,
+    "uint16_t": ctypes.c_uint16,
+    "int": ctypes.c_int,
+    "size_t": ctypes.c_size_t,
+    "bool": ctypes.c_bool,
+}
+
+_PROTOTYPE = re.compile(
+    r"^\s*"
+    r"(?P<ret>(?:const\s+)?\w+(?:\s+\w+)*\s*\*?)"
+    r"(?:\s+|\s*)"
+    r"(?P<name>rci_[a-z0-9_]+)"
+    r"\s*\((?P<params>[^;{}]*)\)\s*;",
+    re.MULTILINE,
+)
+_PARAM_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\s*$")
+
+
+def _split_params(params: str) -> list[str]:
+    params = params.strip()
+    if not params or params == "void":
+        return []
+    return [part.strip() for part in params.split(",")]
+
+
+def _parameter_spelling(part: str) -> str:
+    spelling = " ".join(part.split())
+    match = _PARAM_NAME.search(spelling)
+    if match is None:
+        raise ValueError(f"cannot read parameter {part!r}")
+    return spelling[: match.start()].strip()
+
+
+def _argument_type(spelling: str) -> Any:
+    spelling = " ".join(spelling.split())
+    if spelling in _CTYPES:
+        return _CTYPES[spelling]
+    if spelling.startswith("const ") and spelling.endswith(" *"):
+        if spelling[len("const "): -2].strip() == "char":
+            return ctypes.c_char_p
+        return ctypes.c_void_p
+    if spelling.endswith(" *"):
+        return ctypes.c_void_p
+    raise ValueError(f"unsupported C parameter type {spelling!r}")
+
+
+def _result_type(spelling: str) -> Any:
+    spelling = " ".join(spelling.split())
+    if spelling in _CTYPES:
+        return _CTYPES[spelling]
+    if spelling.startswith("const ") and spelling.endswith(" *"):
+        return ctypes.c_char_p
+    if spelling.endswith(" *"):
+        return ctypes.c_void_p
+    raise ValueError(f"unsupported C return type {spelling!r}")
+
+
+def parse_header(text: str) -> dict[str, tuple[Any, list[Any], bool]]:
+    """Return {name: (restype, argtypes, returns_owned_string)} from rci.h."""
+    functions: dict[str, tuple[Any, list[Any], bool]] = {}
+    for match in _PROTOTYPE.finditer(text):
+        name = match.group("name")
+        ret = " ".join(match.group("ret").split())
+        argtypes = [_argument_type(_parameter_spelling(part)) for part in _split_params(match.group("params"))]
+        owned = ret == "char *" or ret.startswith("char ")
+        functions[name] = (_result_type(ret), argtypes, owned)
+    return functions
+
+
+_BUILTIN_SIGNATURES = {
+    "rci_version": (ctypes.c_uint32, [], False),
+    "rci_targets": (ctypes.c_void_p, [], True),
+    "rci_profiles": (ctypes.c_void_p, [], True),
+    "rci_profile_info": (ctypes.c_void_p, [ctypes.c_char_p], True),
+    "rci_client_new": (ctypes.c_void_p, [ctypes.c_char_p], False),
+    "rci_client_new_with_options": (ctypes.c_void_p, [ctypes.c_char_p, ctypes.c_char_p], False),
+    "rci_client_free": (None, [ctypes.c_void_p], False),
+    "rci_client_profile": (ctypes.c_void_p, [ctypes.c_void_p], True),
+    "rci_request": (ctypes.c_void_p,
+                    [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_void_p, ctypes.c_size_t], True),
+    "rci_request_with": (ctypes.c_void_p,
+                         [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p], True),
+    "rci_get": (ctypes.c_void_p, [ctypes.c_char_p, ctypes.c_char_p], True),
+    "rci_http3_get": (ctypes.c_void_p,
+                      [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p], True),
+    "rci_client_last_headers": (ctypes.c_void_p, [ctypes.c_void_p], True),
+    "rci_client_activity": (ctypes.c_void_p, [ctypes.c_void_p], True),
+    "rci_load_fingerprints": (ctypes.c_void_p, [ctypes.c_char_p], True),
+    "rci_last_error": (ctypes.c_char_p, [], False),
+    "rci_string_free": (None, [ctypes.c_void_p], False),
+}
+
+
+# ---------------------------------------------------------------------------
+# Library
+# ---------------------------------------------------------------------------
+
+class Library:
+    """The loaded shared library, with all 17 signatures applied."""
+
+    def __init__(self, path: str | None = None, loader: Any = None) -> None:
+        library_path, header = find_library(path)
+        self.path = library_path
+        self.header = header
+        self.dll = (loader or load_shared_library)(library_path)
+        if header:
+            self.signatures = parse_header(open(header, encoding="utf-8").read())
+        else:
+            self.signatures = dict(_BUILTIN_SIGNATURES)
+        self._bind()
+        self.check_abi()
+        self.check_contract()
+
+    def check_contract(self) -> None:
+        """Hold the ctypes layer to the engine's own abi-lock.json.
+
+        Imported lazily so ``_contract`` can itself import ``_ffi`` without a
+        cycle. A load with no vendored contract is a no-op.
+        """
+        from . import _contract
+
+        _contract.verify(self)
+
+    def _bind(self) -> None:
+        missing = []
+        for name, (restype, argtypes, _owned) in self.signatures.items():
+            try:
+                function = getattr(self.dll, name)
+            except AttributeError:
+                missing.append(name)
+                continue
+            function.restype = restype
+            function.argtypes = argtypes
+        if missing:
+            raise RciError(f"library at {self.path} does not export: {', '.join(sorted(missing))}")
+
+    def check_abi(self) -> None:
+        """Refuse a library older than this binding, and warn on a newer one.
+
+        The upstream contract (docs/embedding.md §9) is that ABI 3 keeps ABI 2's
+        signatures and only adds functions, so a newer library is accepted. The
+        manifest records the ABI of the release that was vendored; a library
+        below it means the vendored files and MANIFEST.json disagree.
+        """
+        version = int(self.dll.rci_version())
+        if version < ABI_VERSION:
+            raise RciError(f"library at {self.path} has ABI {version}, this binding needs {ABI_VERSION} or newer")
+        recorded = _manifest_abi_version()
+        if recorded is not None and version < recorded:
+            raise RciError(
+                f"library at {self.path} reports ABI {version}, but the vendored "
+                f"manifest is ABI {recorded}; rerun scripts/embed_native.py"
+            )
+        if version > recorded_or_default(recorded, ABI_VERSION):
+            warnings.warn(
+                f"library at {self.path} has ABI {version}, newer than the binding's "
+                f"{ABI_VERSION}; the extra functions are unused, the existing ones "
+                "keep their signatures",
+                stacklevel=2,
+            )
+
+    # -- string ownership ---------------------------------------------------
+    def _take(self, pointer: Any) -> Any:
+        if not pointer:
+            raise RciError("library returned a null string")
+        try:
+            return json.loads(ctypes.string_at(pointer).decode("utf-8"))
+        finally:
+            self.dll.rci_string_free(pointer)
+
+    def _take_text(self, pointer: Any) -> str:
+        if not pointer:
+            raise RciError("library returned a null string")
+        try:
+            return ctypes.string_at(pointer).decode("utf-8")
+        finally:
+            self.dll.rci_string_free(pointer)
+
+    def last_error(self) -> str:
+        text = self.dll.rci_last_error()
+        return text.decode("utf-8") if text else "unknown error"
+
+    # -- library-wide queries ----------------------------------------------
+    @property
+    def version(self) -> int:
+        return int(self.dll.rci_version())
+
+    def targets(self) -> list[str]:
+        """The 48 curl-impersonate preset names."""
+        return self._take(self.dll.rci_targets())
+
+    def profiles(self) -> list[str]:
+        """Every selectable name: presets plus fingerprint-library records."""
+        return self._take(self.dll.rci_profiles())
+
+    def profile_info(self, name: str) -> dict[str, Any]:
+        reply = self._take(self.dll.rci_profile_info(name.encode()))
+        if "error" in reply:
+            raise RciError(reply["error"])
+        return reply
+
+    def get(self, profile: str, url: str, *, follow_redirects: bool = True) -> dict[str, Any]:
+        # Redirects are followed by installing the engine's `follow_safe`
+        # policy (false = follow without the private-address filter). Without
+        # any follow_* key the engine never follows, and the ABI's own
+        # `follow_redirects` key does not install one; that is why the policy
+        # is driven from here.
+        options = {"follow_safe": False} if follow_redirects else None
+        handle = Handle(self, profile, options)
+        try:
+            return handle.request("GET", url)
+        finally:
+            handle.close()
+
+    def http3_get(self, profile: str, addr: str, host: str, path: str) -> dict[str, Any]:
+        return self._take(self.dll.rci_http3_get(profile.encode(), addr.encode(), host.encode(), path.encode()))
+
+    def load_fingerprints(self, document: Any) -> None:
+        text = json.dumps(document) if isinstance(document, (dict, list)) else str(document)
+        reply = self._take(self.dll.rci_load_fingerprints(text.encode()))
+        if "error" in reply:
+            raise RciError(reply["error"])
+
+
+# ---------------------------------------------------------------------------
+# Client handle
+# ---------------------------------------------------------------------------
+
+class Handle:
+    """One ``RciClient *``. Not thread-safe: use one handle per thread."""
+
+    def __init__(self, library: Library, profile: str, options: dict[str, Any] | None = None) -> None:
+        self._lib = library
+        payload = json.dumps(options) if options else None
+        pointer = library.dll.rci_client_new_with_options(profile.encode(), payload.encode() if payload else None)
+        if not pointer:
+            raise RciError(library.last_error())
+        self._handle: int | None = pointer
+        self.profile = profile
+
+    def request(self, method: str, url: str, body: bytes | None = None) -> dict[str, Any]:
+        self._check()
+        buffer = ctypes.create_string_buffer(body, len(body)) if body else None
+        pointer = self._lib.dll.rci_request(
+            self._handle, method.encode(), url.encode(),
+            ctypes.cast(buffer, ctypes.c_void_p) if buffer else None,
+            len(body) if body else 0,
+        )
+        return self._lib._take(pointer)
+
+    def request_with(self, method: str, url: str, headers: Sequence[Sequence[str]] | None,
+                     body: str | None = None) -> dict[str, Any]:
+        self._check()
+        headers_json = json.dumps(list(headers)) if headers else None
+        pointer = self._lib.dll.rci_request_with(
+            self._handle, method.encode(), url.encode(),
+            headers_json.encode() if headers_json is not None else None,
+            body.encode() if body is not None else None,
+        )
+        return self._lib._take(pointer)
+
+    def last_headers(self) -> list[list[str]]:
+        self._check()
+        return self._lib._take(self._lib.dll.rci_client_last_headers(self._handle))
+
+    def activity(self) -> dict[str, list[str]]:
+        self._check()
+        return self._lib._take(self._lib.dll.rci_client_activity(self._handle))
+
+    def wire_profile(self) -> str:
+        self._check()
+        return self._lib._take_text(self._lib.dll.rci_client_profile(self._handle))
+
+    def _check(self) -> None:
+        if not self._handle:
+            raise RciError("client is closed")
+
+    def close(self) -> None:
+        if self._handle:
+            self._lib.dll.rci_client_free(self._handle)
+            self._handle = None
+
+    def __enter__(self) -> "Handle":
+        return self
+
+    def __exit__(self, *_exc: Any) -> None:
+        self.close()
+
+
+# ---------------------------------------------------------------------------
+# Process-wide default library
+# ---------------------------------------------------------------------------
+
+_DEFAULT: Library | None = None
+
+
+def default_library(path: str | None = None) -> Library:
+    """The process-wide Library, loaded on first use (or from `path`)."""
+    global _DEFAULT
+    if path is not None:
+        return Library(path)
+    if _DEFAULT is None:
+        _DEFAULT = Library()
+    return _DEFAULT
+
+
+def version() -> int:
+    return default_library().version

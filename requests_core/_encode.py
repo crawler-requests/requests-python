@@ -1,0 +1,100 @@
+"""Request-body encoding that lives in Python, not in the C ABI.
+
+curl_cffi's request layer does all of this without the native library's help;
+the ABI only needs a body and a content-type. Splitting the code out keeps
+`Session.request` readable and lets each encoder be tested on its own.
+"""
+from __future__ import annotations
+
+import base64
+import os
+import secrets
+from typing import Any, Mapping, Sequence
+from urllib.parse import urlencode
+
+# Boundary prefixes curl-impersonate's presets use, so a form looks like the
+# browser's own (see the engine's src/form.rs).
+_BOUNDARY_PREFIX = {
+    "webkit": "----webkitformboundary",
+    "firefox": "------geckoformboundary",
+}
+
+
+def encode_form(data: Mapping[str, Any]) -> str:
+    """A ``application/x-www-form-urlencoded`` body from a mapping or pairs."""
+    if isinstance(data, Mapping):
+        pairs = list(data.items())
+    else:
+        pairs = list(data)
+    return urlencode(pairs)
+
+
+def encode_multipart(fields: Any, boundary_kind: str = "webkit") -> tuple[bytes, str]:
+    """Return (body bytes, boundary) for ``multipart/form-data``.
+
+    `fields` accepts a dict, or an iterable of (name, value) pairs where a
+    value may be a file-like object, bytes, or a ``(filename, content)`` 2/3
+    tuple, which becomes a file part. The boundary shape follows the profile's
+    browser so the request is not the only thing that stands out.
+    """
+    boundary = _BOUNDARY_PREFIX.get(boundary_kind, _BOUNDARY_PREFIX["webkit"]) + secrets.token_hex(16)
+    if isinstance(fields, Mapping):
+        pairs = list(fields.items())
+    else:
+        pairs = list(fields)
+
+    out = bytearray()
+    for name, value in pairs:
+        out += b"--" + boundary.encode() + b"\r\n"
+        if _is_file_part(value):
+            filename, content = _unwrap_file_part(value)
+            out += f'Content-Disposition: form-data; name="{name}"; filename="{filename}"\r\n'.encode()
+            out += b"Content-Type: application/octet-stream\r\n\r\n"
+            out += content if isinstance(content, bytes) else content.read()
+            out += b"\r\n"
+        elif hasattr(value, "read"):  # a bare file-like object
+            filename = getattr(value, "name", "upload")
+            out += f'Content-Disposition: form-data; name="{name}"; filename="{os.path.basename(filename)}"\r\n'.encode()
+            out += b"Content-Type: application/octet-stream\r\n\r\n"
+            out += value.read()
+            out += b"\r\n"
+        else:
+            out += f'Content-Disposition: form-data; name="{name}"\r\n\r\n'.encode()
+            out += _as_bytes(value) + b"\r\n"
+    out += b"--" + boundary.encode() + b"--\r\n"
+    return bytes(out), boundary
+
+
+def _is_file_part(value: Any) -> bool:
+    return isinstance(value, tuple) and len(value) in (2, 3) and isinstance(value[0], str)
+
+
+def _unwrap_file_part(value: tuple) -> tuple[str, Any]:
+    return value[0], value[1]
+
+
+def _as_bytes(value: Any) -> bytes:
+    if isinstance(value, bytes):
+        return value
+    if isinstance(value, bytearray):
+        return bytes(value)
+    return str(value).encode("utf-8")
+
+
+def encode_basic_auth(user: str, password: str | None = None) -> str:
+    token = f"{user}:{password or ''}".encode("utf-8")
+    return "Basic " + base64.b64encode(token).decode("ascii")
+
+
+def encode_cookie_header(cookies: Any) -> str:
+    """A ``Cookie: a=1; b=2`` value from a dict or requests-style jar."""
+    if cookies is None:
+        return ""
+    if isinstance(cookies, Mapping):
+        return "; ".join(f"{name}={value}" for name, value in cookies.items())
+    try:
+        # requests.CookieJar / Cookie objects expose get_dict() or items().
+        items = cookies.items()
+    except AttributeError:
+        items = cookies
+    return "; ".join(f"{name}={value}" for name, value in items)

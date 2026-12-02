@@ -1,0 +1,49 @@
+# 替代 curl_cffi 的能力缺口：按层归因
+
+目标：**完全替代并超越** curl_cffi。把缺口逐项归到「哪一层没给」，决定是「Python 抄」还是「必须动 native」。
+
+判断口径（用代码事实，不靠印象）：
+
+- curl_cffi 的 **请求级可靠性**（重试、重定向策略、base_url 拼装、auth、cookies、表单/JSON/multipart 编码、
+  默认头合并、超时、代理）几乎全在 `curl_cffi/requests/*.py` 里用 Python 写，native 只负责「发一个请求」。
+  这部分**可以照抄**，因为我们的 C ABI `rci_request` / `rci_request_with` 已经覆盖「方法+URL+头+body」。
+- curl_cffi 的 **流式、异步、WebSocket、HTTP/3、verify=False、自定义 JA3** 依赖 libcurl 的事件/回调能力：
+  - 异步用 `curl_multi_socket_action` + `CURLMOPT_SOCKETFUNCTION/TIMERFUNCTION`（`aio.py` 里有 20 处 `curl_multi`）；
+  - 流式用 `CURLOPT_WRITEFUNCTION` 逐块回调；
+  - WebSocket、HTTP/3、跳过证书校验都是 libcurl easy 句柄上的选项。
+  这些我们的引擎里**有、但 C ABI 没暴露**（`rci.h` 17 个函数里没有流式/ws/verify 入口，`Options` 只有 8 个键）。
+
+## 归因表
+
+| 能力 | 归属 | 我们的现状 | 要做的事 |
+|---|---|---|---|
+| 表单 `data=dict` 编码 | 请求级（纯 Python） | ✅ 已实现（`_encode.py`） | 无 |
+| `files=` multipart（含二进制） | 请求级（纯 Python 拼 body）+ ABI 发送 | ✅ 已实现（临时句柄带 content-type 发二进制） | 无 |
+| `cookies=` 请求头 | 请求级 | ✅ 已实现 | 无 |
+| `auth=(user,pass)` Basic | 请求级 | ✅ 已实现 | 无 |
+| `params` / `base_url` | 请求级 | ✅ `params`；待补 `base_url` | 纯 Python |
+| 默认头合并、`headers` 覆盖 | 请求级 | ✅ 会话级 headers + 每请求 headers 合并 | 已实现 |
+| 计时/重试 `retry` | 请求级 | ✅ 已实现（指数退避，重试 5xx 与传输失败，保留原始错误） | 已实现 |
+| `raise_for_status` 自动 | 请求级 | ✅ 会话级默认 + 每请求覆盖 | 已实现 |
+| `base_url` | 请求级 | ✅ 已实现 | 已实现 |
+| 代理认证 `proxy_auth` | 请求级 + ABI `proxy` 键 | ✅ 已实现（凭据折进 proxy URL） | 已实现 |
+| `verify=False` | **native**（wreq 有 `cert_verification`，ABI 未暴露） | ❌ 只报错 | 扩 ABI：加 `insecure` 键 |
+| 自定义 `ja3` / `akamai` / `perk` | **native** | ❌ 只能 preset | 扩 ABI：加 `ja3` 等键 |
+| `extra_fp`（TLS 覆盖细节） | **native** | ❌ | 扩 ABI |
+| 流式 `stream` / `iter_content` / `iter_lines` | **native**（需逐块回调，ABI 是整包 JSON） | ❌ | 扩 ABI：加流式回调函数 |
+| 异步 `AsyncSession` | native 事件循环 + Python 线程池 | ❌ | 先 ABI 加流式/非阻塞，再 Python 做 asyncio |
+| WebSocket | **native**（引擎有 `websocket`，ABI 无） | ❌ | 扩 ABI：加 ws 函数 |
+| HTTP/3 完整 `v3` | native（引擎有 h3） | ⚠️ 只有 `http3_get` 单发（本机 UDP 出站不可达，未验证成功） | 扩 ABI 的 h3 通用请求 |
+| `CacheBackend` 缓存 | 请求级（可选） | ❌ | 纯 Python（可选） |
+| CLI | 请求级 | ❌ | 纯 Python |
+
+## 结论：能抄的抄，抄不了的扩 ABI
+
+- **纯 Python 已落地（第一、二批）**：表单、multipart、cookies、auth、`base_url`、每请求头合并、`retry`、`raise_for_status` 开关、`proxy_auth`。共 32 项测试（`tests/test_encoders.py` + `tests/test_session_extras.py`）。
+- **纯 Python 待抄**：可选 `CacheBackend`、CLI。
+- **必须扩 C ABI（且要 bump 到 ABI 3，只加不改）**：`insecure`（verify=False）、`ja3`/`akamai`/`perk`/`extra_fp`、
+  流式回调、WebSocket。这些在引擎里**已经存在**，缺的是导出，不是实现。
+- **异步**：依赖流式/非阻塞的 ABI，属于第二步。
+
+> 一句话：你判断对了一半——大量请求级能力确实是 Python 抄来就行；但「verify=False、自定义 JA3、流式、WebSocket、异步」
+> 是 native 没导出的能力，Python 层抄不动，必须扩 ABI。先做纯 Python 那批，再动 ABI 3。

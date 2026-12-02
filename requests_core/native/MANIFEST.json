@@ -1,0 +1,99 @@
+{
+  "upstream": "https://github.com/crawler-requests/rust-curl-impersonate",
+  "tag": "v0.3.0",
+  "abi_version": 2,
+  "artifact_prefix": "rust-curl-impersonate-ffi",
+  "files": [
+    {
+      "path": "aarch64-apple-darwin/librust_curl_impersonate_ffi.dylib",
+      "sha256": "abb533d59839b0237aa6e8eb18012709db750d2c5d024b2510497dce6815f46a",
+      "bytes": 10352256
+    },
+    {
+      "path": "aarch64-apple-darwin/rci.h",
+      "sha256": "f34c18f9435031f85544f8ceb39da99da9a99a33553796d9e374abd9004959a5",
+      "bytes": 6899
+    },
+    {
+      "path": "aarch64-pc-windows-msvc/rust_curl_impersonate_ffi.dll",
+      "sha256": "56779ac17684ca39bd696173cd2dc8f7c4551c5670d0b0ec510defb60094c4eb",
+      "bytes": 9895424
+    },
+    {
+      "path": "aarch64-pc-windows-msvc/rci.h",
+      "sha256": "30db04efcb47365a7d47cf9cffef633297ab0b16b991e6aab33ced53e8becc6f",
+      "bytes": 7061
+    },
+    {
+      "path": "aarch64-unknown-linux-gnu/librust_curl_impersonate_ffi.so",
+      "sha256": "ffedf2d8832919f4e52bf608637ee2d11028be4e343c981602b5fc4772059f65",
+      "bytes": 11798392
+    },
+    {
+      "path": "aarch64-unknown-linux-gnu/rci.h",
+      "sha256": "f34c18f9435031f85544f8ceb39da99da9a99a33553796d9e374abd9004959a5",
+      "bytes": 6899
+    },
+    {
+      "path": "aarch64-unknown-linux-musl/librust_curl_impersonate_ffi.so",
+      "sha256": "8e002ce3f5280a0f97e903b651f0082a99264107e17a32e042879c10e76b1a89",
+      "bytes": 9035440
+    },
+    {
+      "path": "aarch64-unknown-linux-musl/rci.h",
+      "sha256": "f34c18f9435031f85544f8ceb39da99da9a99a33553796d9e374abd9004959a5",
+      "bytes": 6899
+    },
+    {
+      "path": "x86_64-apple-darwin/librust_curl_impersonate_ffi.dylib",
+      "sha256": "a6d16c8d7b2385b7f0d77d966d64829fb71f059f3a119776ac0cbdef801918d8",
+      "bytes": 10654776
+    },
+    {
+      "path": "x86_64-apple-darwin/rci.h",
+      "sha256": "f34c18f9435031f85544f8ceb39da99da9a99a33553796d9e374abd9004959a5",
+      "bytes": 6899
+    },
+    {
+      "path": "x86_64-pc-windows-msvc/rust_curl_impersonate_ffi.dll",
+      "sha256": "390cee658e26cd742a119b15219238cfd71500f7070778039295a9943a310c3d",
+      "bytes": 11185664
+    },
+    {
+      "path": "x86_64-pc-windows-msvc/rci.h",
+      "sha256": "30db04efcb47365a7d47cf9cffef633297ab0b16b991e6aab33ced53e8becc6f",
+      "bytes": 7061
+    },
+    {
+      "path": "x86_64-unknown-linux-gnu/librust_curl_impersonate_ffi.so",
+      "sha256": "02f8ee98bbdd57af8a06baad776bdc7dedfc77a4e5393b4100d215f4fef1c16d",
+      "bytes": 12301304
+    },
+    {
+      "path": "x86_64-unknown-linux-gnu/rci.h",
+      "sha256": "f34c18f9435031f85544f8ceb39da99da9a99a33553796d9e374abd9004959a5",
+      "bytes": 6899
+    },
+    {
+      "path": "x86_64-unknown-linux-musl/librust_curl_impersonate_ffi.so",
+      "sha256": "5d4bc5d404f6c297b1e1d9249b96e5d6e1ba71dc9693f5b97fd81e99abcdd564",
+      "bytes": 9962864
+    },
+    {
+      "path": "x86_64-unknown-linux-musl/rci.h",
+      "sha256": "f34c18f9435031f85544f8ceb39da99da9a99a33553796d9e374abd9004959a5",
+      "bytes": 6899
+    },
+    {
+      "path": "abi-lock.json",
+      "sha256": "92f97d49a28575a3f6120149a44cc5ad3bf879705b4f5aa12fea930ccb052aed",
+      "bytes": 2885
+    },
+    {
+      "path": "abi-shapes.json",
+      "sha256": "e4109fb34a4c0680f2ac7d47722e714a079b49d34cd819c489aeceec848b039b",
+      "bytes": 1140
+    }
+  ],
+  "notes": "regenerate with scripts/native_versions.py refresh; do not edit by hand"
+}
