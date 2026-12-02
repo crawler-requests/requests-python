@@ -225,6 +225,7 @@ class Session:
     """
 
     _request_timeout: float | None = None
+    _request_options: dict[str, Any] = {}
 
     def __init__(self, profile: str = "chrome150", *, library: Library | None = None,
                  timeout: float | None = None, verify: bool = True,
@@ -286,13 +287,22 @@ class Session:
                 stream: bool = False, max_filesize: Any = None,
                 referer: str | None = None, accept_encoding: str | None = None,
                 default_encoding: Any = "utf-8", discard_cookies: bool = False,
-                content_callback: Any = None) -> Response:
+                content_callback: Any = None, max_redirects: int | None = None,
+                http_version: str | None = None) -> Response:
         method = method.upper()
         url = self._full_url(url)
         url = _with_params(url, params)
         attempts = self.retry if retry is None else max(0, int(retry))
         headers = self._parity_headers(headers, referer, accept_encoding, discard_cookies)
         self._request_timeout = timeout
+        self._request_options = {}
+        if max_redirects is not None:
+            self._request_options["max_redirects"] = int(max_redirects)
+        if http_version is not None:
+            # "v1"/"1.1"/"HTTP/1.1" all mean the same thing here: the engine's
+            # request call can force HTTP/1.1 and nothing else.
+            if str(http_version).lower() in ("v1", "1.1", "http/1.1", "http1"):
+                self._request_options["http1_only"] = True
         if stream:
             return self._stream_request(method, url, headers=headers, body=body,
                                         json=json, data=data, files=files, cookies=cookies, auth=auth,
@@ -395,8 +405,11 @@ class Session:
         if self._needs_options(method, request_timeout=self._request_timeout):
             # `rci_request_with_options` is the only call that takes a
             # per-request timeout or a per-request redirect policy.
-            return self._send_with_options(method, url, pairs=pairs, encoded=encoded,
-                                           body=body, allow_redirects=allow_redirects)
+            try:
+                return self._send_with_options(method, url, pairs=pairs, encoded=encoded,
+                                               body=body, allow_redirects=allow_redirects)
+            finally:
+                self._request_options = {}
         if pairs and encoded and multipart:
             # A binary multipart body cannot travel on `rci_request_with`
             # (string body only). Send it on a throwaway handle whose default
@@ -414,7 +427,7 @@ class Session:
 
     def _needs_options(self, method: str, request_timeout: float | None) -> bool:
         """Whether this request needs ABI 4's per-request options call."""
-        return request_timeout is not None
+        return request_timeout is not None or bool(self._request_options)
 
     def _send_with_options(self, method: str, url: str, *, pairs, encoded, body, allow_redirects) -> Response:
         options: dict[str, Any] = {}
@@ -427,7 +440,9 @@ class Session:
                 options["body"] = encoded.hex()
                 options["body_hex"] = True
         options["allow_redirects"] = allow_redirects
-        options["timeout_ms"] = int(self._request_timeout * 1000)
+        if self._request_timeout is not None:
+            options["timeout_ms"] = int(self._request_timeout * 1000)
+        options.update(self._request_options)
         reply = self._handle.request_with_options(method, url, options)
         return self._finish(reply, self._handle)
 
@@ -478,7 +493,10 @@ class Session:
             chunks.append(chunk)
 
         self._pending_head = None
-        self._lib.stream(self._handle, method, url, pairs, encoded_body, on_head, on_chunk)
+        try:
+            self._lib.stream(self._handle, method, url, pairs, encoded_body, on_head, on_chunk)
+        finally:
+            self._request_options = {}
         if self._pending_head is None:
             raise ResponseError("the stream ended before a response head arrived")
         joined = b"".join(chunks)

@@ -56,10 +56,10 @@
 |---|---|---|---|
 | `proxies` / `proxy` / `proxy_auth` | 请求级（会话选项） | `Session(proxy=, proxy_auth=)` 已有，逐请求需重建 handle | 可选补齐 |
 | `verify` | 会话选项 | `Session(verify=False)` 已有，逐请求同上 | 可选补齐 |
-| `max_redirects` | 请求级 | ABI 4 的 `rci_request_with_options` 里没有这个键 | 需扩 ABI 4 请求选项 |
+| `max_redirects` | 请求级 | ✅ ABI 4 请求选项 `max_redirects` | 无 |
 | `interface` | 会话选项 | ABI 4 `interface` 键 | ✅ `Session(interface=)` |
 | `cert` | 会话选项 | ABI 4 `pkcs12_base64` | ✅ `Session(cert=p12_path)` |
-| `http_version` | 请求级 | ABI 4 请求选项里没有（只有 handle 级 `http1_only`） | 需扩 ABI |
+| `http_version` | 请求级 | ✅ ABI 4 请求选项 `http1_only`（`http_version="v1"`） | 无 |
 | `default_headers` | 请求级 | 引擎的 `header_order`/`base_headers` 没暴露到请求调用 | 需扩 ABI |
 | `accept_encoding` | 请求级 | ✅ 已实现 | 无 |
 | `referer` / `default_encoding` / `quote` / `discard_cookies` / `content_callback` | 请求级 | ✅ 已实现（`quote` 之外的四个） | `quote` 可选 |
@@ -67,9 +67,9 @@
 | `multipart`（CurlMime） | 请求级 | `files=` 已覆盖常见用法；CurlMime 对象不可移植 | 不追 |
 | `ja3` / `akamai` / `perk` / `extra_fp` / `impersonate` | **native** | 引擎只能选 preset；等价能力是 `load_fingerprints` 注册记录 | 不追（见上） |
 
-结论：真正还缺的只有 5 项——`max_redirects`、`http_version`、`default_headers`、会话级
-`interface`/`cert` 的 Python 包装、`max_recv_speed`（引擎不支持）；其余要么已实现，要么
-是 curl_cffi 自己的对象模型（`CurlMime`、`quote`），没有对齐价值。
+结论：真正还缺的只有 2 项——`default_headers`（需把引擎的 header 顺序控制暴露到请求
+调用）与 `max_recv_speed`（wreq 没有限速）。`quote`、`CurlMime` 属于 curl_cffi 自己的对象
+模型，没有对齐价值。
 
 ## 结论：能抄的抄，抄不了的扩 ABI
 

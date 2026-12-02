@@ -71,7 +71,7 @@ curl 的 `CURLOPT_SSLCERT`/`CURLOPT_SSLKEY`。
   `files`（multipart，二进制安全）、`params`、`cookies`、`auth`（Basic）、
   `allow_redirects`、`retry`、`raise_for_status`、`timeout`、`stream`、
   `max_filesize`、`referer`、`accept_encoding`、`default_encoding`、
-  `discard_cookies`、`content_callback`。
+  `discard_cookies`、`content_callback`、`max_redirects`、`http_version`。
   默认跟随重定向；`allow_redirects=False` 在第一个响应处停下，`follow_safe=True`
   还会拒绝跳转到私网地址。
 - `Session(verify=False)` 等价于 curl 的 `-k`：不校验证书链和主机名；其余一切（包括

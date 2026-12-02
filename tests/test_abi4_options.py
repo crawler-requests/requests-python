@@ -71,3 +71,23 @@ def test_session_cert_rejects_a_bad_pkcs12(tmp_path):
     archive.write_bytes(b"junk")
     with pytest.raises(rc.RciError, match="certificate"):
         rc.Session(cert=str(archive))
+
+def test_max_redirects_caps_a_loop(server):
+    with pytest.raises(rc.ResponseError, match="too many redirects"):
+        rc.get(f"{server.base}/redirect/loop", max_redirects=1)
+
+
+def test_max_redirects_allows_a_short_chain(server):
+    r = rc.get(f"{server.base}/redirect/2", max_redirects=5)
+    assert r.status_code == 200 and r.url.endswith("/index.html")
+
+
+def test_http_version_v1_forces_http_1(server):
+    r = rc.get(f"{server.base}/index.html", http_version="v1")
+    assert r.http_version == "HTTP/1.1"
+
+
+def test_request_scoped_options_do_not_leak(server):
+    with rc.Session() as session:
+        assert session.get(f"{server.base}/index.html", http_version="v1").elapsed_ms is not None
+        assert session.get(f"{server.base}/index.html").elapsed_ms is None

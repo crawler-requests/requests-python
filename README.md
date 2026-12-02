@@ -78,7 +78,7 @@ certificate for mTLS, curl's `CURLOPT_SSLCERT`/`CURLOPT_SSLKEY`.
   `files` (multipart, binary-safe), `params`, `cookies`, `auth` (Basic),
   `allow_redirects`, `retry`, `raise_for_status`, `timeout`, `stream`,
   `max_filesize`, `referer`, `accept_encoding`, `default_encoding`,
-  `discard_cookies`, `content_callback`.
+  `discard_cookies`, `content_callback`, `max_redirects`, `http_version`.
   Redirects are followed by default; `allow_redirects=False` stops at the
   first response, `follow_safe=True` also refuses redirects to private
   addresses.
