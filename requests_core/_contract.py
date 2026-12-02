@@ -36,12 +36,17 @@ _PARAM_TYPES = {
     "uint32_t": ctypes.c_uint32,
     "uint16_t": ctypes.c_uint16,
     "int": ctypes.c_int,
+    "uint64_t": ctypes.c_uint64,
     "size_t": ctypes.c_size_t,
     "bool": ctypes.c_bool,
     "const char *": ctypes.c_char_p,
     "char *": ctypes.c_void_p,
     "const uint8_t *": ctypes.c_void_p,
+    "const void *": ctypes.c_void_p,
+    "void *": ctypes.c_void_p,
     "RciClient *": ctypes.c_void_p,
+    "RciHeadCallback": ctypes.c_void_p,
+    "RciChunkCallback": ctypes.c_void_p,
 }
 
 _RETURN_TYPES = {
@@ -49,6 +54,7 @@ _RETURN_TYPES = {
     "uint32_t": ctypes.c_uint32,
     "uint16_t": ctypes.c_uint16,
     "int": ctypes.c_int,
+    "uint64_t": ctypes.c_uint64,
     "size_t": ctypes.c_size_t,
     "bool": ctypes.c_bool,
     "const char *": ctypes.c_char_p,
@@ -76,7 +82,7 @@ def load_shapes() -> dict[str, Any]:
 
 
 def signature_problems(library: _ffi.Library) -> list[str]:
-    """Compare the lock's 17 signatures against this package's ctypes table."""
+    """Compare the lock's signatures against this package's ctypes table."""
     lock = load_lock()
     problems: list[str] = []
     expected_functions = set(lock["functions"])

@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "abi": 2,
+  "abi": 3,
   "functions": {
     "rci_client_activity": {
       "returns": "char *",
@@ -111,6 +111,21 @@
       "since": 1,
       "added": "2026-11-12"
     },
+    "rci_request_stream": {
+      "returns": "char *",
+      "params": [
+        "RciClient *",
+        "const char *",
+        "const char *",
+        "const char *",
+        "const char *",
+        "RciHeadCallback",
+        "RciChunkCallback",
+        "void *"
+      ],
+      "since": 3,
+      "added": "2026-12-03"
+    },
     "rci_request_with": {
       "returns": "char *",
       "params": [
@@ -142,6 +157,43 @@
       "params": [],
       "since": 1,
       "added": "2026-11-12"
+    },
+    "rci_websocket_close": {
+      "returns": "char *",
+      "params": [
+        "RciClient *"
+      ],
+      "since": 3,
+      "added": "2026-12-03"
+    },
+    "rci_websocket_open": {
+      "returns": "char *",
+      "params": [
+        "RciClient *",
+        "const char *",
+        "const char *"
+      ],
+      "since": 3,
+      "added": "2026-12-03"
+    },
+    "rci_websocket_recv": {
+      "returns": "char *",
+      "params": [
+        "RciClient *"
+      ],
+      "since": 3,
+      "added": "2026-12-03"
+    },
+    "rci_websocket_send": {
+      "returns": "char *",
+      "params": [
+        "RciClient *",
+        "void *",
+        "size_t",
+        "int"
+      ],
+      "since": 3,
+      "added": "2026-12-03"
     }
   }
 }

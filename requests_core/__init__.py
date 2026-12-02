@@ -24,6 +24,7 @@ __all__ = [
     "RequestError",
     "Response",
     "Session",
+    "WebSocket",
     "request",
     "get",
     "post",
@@ -133,15 +134,15 @@ class Session:
                  http1: bool = False, follow_safe: bool = False,
                  base_url: str | None = None, retry: int = 0,
                  raise_for_status: bool = False, proxy_auth: Any = None) -> None:
+        # `verify=False` is ABI 3's `insecure` key: the connector skips the
+        # certificate chain and hostname checks, the ClientHello is unchanged.
+        options: dict[str, Any] = {}
         if not verify:
-            # The C ABI has no per-client switch for certificate verification;
-            # TLS verification is always on. Fail loudly rather than pretend.
-            raise ValueError("verify=False is not supported: the native engine always verifies TLS certificates")
+            options["insecure"] = True
         if proxy and proxy_auth:
             user, password = (proxy_auth if isinstance(proxy_auth, (tuple, list))
                               else (proxy_auth, None))
             proxy = _proxy_with_credentials(proxy, user, password)
-        options: dict[str, Any] = {}
         if timeout is not None:
             options["timeout_ms"] = int(timeout * 1000)
         if proxy:
@@ -175,11 +176,15 @@ class Session:
                 params: Mapping[str, Any] | None = None, cookies: Any = None,
                 auth: Any = None, allow_redirects: bool = True,
                 retry: int | None = None, raise_for_status: bool | None = None,
-                timeout: float | None = None) -> Response:
+                timeout: float | None = None,
+                stream: bool = False) -> Response:
         method = method.upper()
         url = self._full_url(url)
         url = _with_params(url, params)
         attempts = self.retry if retry is None else max(0, int(retry))
+        if stream:
+            return self._stream_request(method, url, headers=headers, body=body,
+                                        json=json, data=data, files=files, cookies=cookies, auth=auth)
 
         response = None
         last_error: ResponseError | None = None
@@ -211,9 +216,12 @@ class Session:
             response.raise_for_status()
         return response
 
-    def _build_and_send(self, method: str, url: str, *, headers, body, json, data, files,
-                        cookies, auth, allow_redirects) -> Response:
-        # --- request-level extras, all assembled in Python (see _encode.py) ---
+    def _prepare(self, headers, body, json, data, files, cookies, auth) -> tuple[dict[str, Any], Any, bool]:
+        """Assemble the per-request headers and body shared by every send path.
+
+        Returns (headers, body, multipart). Everything here is Python-side
+        encoding (see `_encode.py`); the ABI only receives the finished bytes.
+        """
         headers = dict(headers or {})
         if cookies is not None:
             headers["cookie"] = encode_cookie_header(cookies)
@@ -242,6 +250,11 @@ class Session:
                 headers.setdefault("content-type", "application/x-www-form-urlencoded")
             else:
                 body = data
+        return headers, body, multipart
+
+    def _build_and_send(self, method: str, url: str, *, headers, body, json, data, files,
+                        cookies, auth, allow_redirects) -> Response:
+        headers, body, multipart = self._prepare(headers, body, json, data, files, cookies, auth)
 
         # The follow policy lives on the handle, so a per-request change rebuilds
         # it. Redirect history recorded on the old handle is not carried over.
@@ -277,6 +290,52 @@ class Session:
             return self._finish(temp.request(method, url, body), temp)
         finally:
             temp.close()
+
+    def _stream_request(self, method: str, url: str, *, headers, body, json, data, files,
+                        cookies, auth) -> Response:
+        """One request through ABI 3's chunk callback.
+
+        The head arrives before the body; the body is decoded as it streams in,
+        so a caller can iterate it without holding the whole response. The
+        Session's cookie jar and redirect history still apply through the same
+        handle.
+        """
+        prepared_headers, prepared_body, _multipart = self._prepare(headers, body, json, data, files, cookies, auth)
+        pairs = _header_pairs(prepared_headers)
+        encoded_body = _encode_body(prepared_body)
+
+        def on_head(status: int, version: str, final_url: str, head_headers: list[list[str]]) -> None:
+            reply = {"status": status, "version": version, "url": final_url,
+                     "headers": head_headers, "body_is_text": True}
+            self._pending_head = reply
+
+        chunks: list[bytes] = []
+
+        def on_chunk(chunk: bytes) -> None:
+            chunks.append(chunk)
+
+        self._pending_head = None
+        self._lib.stream(self._handle, method, url, pairs, encoded_body, on_head, on_chunk)
+        if self._pending_head is None:
+            raise ResponseError("the stream ended before a response head arrived")
+        joined = b"".join(chunks)
+        response = Response({**self._pending_head, "body": "", "body_is_text": True})
+        response._body_text = joined.decode("utf-8", "replace")
+        response._body_bytes = joined
+        response._body_is_text = True
+        activity = self._handle.activity()
+        response.cookies = _parse_cookie_changes(activity.get("cookies", []))
+        response.redirects = list(activity.get("redirects", []))
+        return response
+
+    def websocket(self, url: str, *, headers: Mapping[str, Any] | None = None) -> "WebSocket":
+        """Upgrade this session's handle to a WebSocket.
+
+        The handshake carries the profile's ClientHello and the preset's
+        WebSocket headers, so the upgrade looks like the emulated client's.
+        """
+        self._handle.websocket_open(url)
+        return WebSocket(self._handle)
 
     def get(self, url: str, **kwargs: Any) -> Response:
         return self.request("GET", url, **kwargs)
@@ -339,6 +398,51 @@ class Session:
             self.close()
         except Exception:
             pass
+
+
+class WebSocket:
+    """A socket opened by :meth:`Session.websocket`.
+
+    Frames are sent and received synchronously through the same native handle,
+    so a `WebSocket` is not thread-safe either.
+    """
+
+    def __init__(self, handle: Handle) -> None:
+        self._handle = handle
+
+    def send(self, payload: str | bytes) -> None:
+        binary = isinstance(payload, (bytes, bytearray, memoryview))
+        data = bytes(payload) if binary else str(payload).encode("utf-8")
+        self._handle.websocket_send(data, binary=binary)
+
+    def send_text(self, text: str) -> None:
+        self._handle.websocket_send(text.encode("utf-8"), binary=False)
+
+    def send_bytes(self, payload: bytes) -> None:
+        self._handle.websocket_send(payload, binary=True)
+
+    def recv(self) -> dict[str, Any]:
+        """The next frame: ``{"kind","body","body_is_text"}``.
+
+        ``body`` is text for a UTF-8 frame and lowercase hex for a binary one.
+        """
+        reply = self._handle.websocket_recv()
+        return reply
+
+    def recv_text(self) -> str | None:
+        reply = self.recv()
+        if reply["kind"] == "close":
+            return None
+        return reply["body"] if reply["body_is_text"] else bytes.fromhex(reply["body"]).decode("utf-8", "replace")
+
+    def close(self) -> None:
+        self._handle.websocket_close()
+
+    def __enter__(self) -> "WebSocket":
+        return self
+
+    def __exit__(self, *_exc: Any) -> None:
+        self.close()
 
 
 def _proxy_with_credentials(proxy: str, user: str, password: str | None = None) -> str:

@@ -3,7 +3,7 @@
 Python wrapper for [rust-curl-impersonate](https://github.com/crawler-requests/rust-curl-impersonate).
 
 The browser-fingerprint engine lives once, in Rust. This repository ships its
-C ABI library (`.so` / `.dylib` / `.dll`, ABI v2, `rci.h`) inside the Python
+C ABI library (`.so` / `.dylib` / `.dll`, ABI v3, `rci.h`) inside the Python
 package under `requests_core/native/<target-triple>/`, and a `requests`-shaped
 API talks to it through `ctypes`. There is no subprocess and no system
 `libcurl-impersonate` lookup: every request sends the chosen preset's TLS
@@ -32,14 +32,19 @@ repository vendors every desktop target so a clone works everywhere.
 
 - `requests_core.get/post/put/patch/delete/head/options(url, **kw)` and
   `requests_core.request(method, url, **kw)` open a short-lived session per call.
-- `requests_core.Session(profile=..., timeout=..., proxy=..., proxy_auth=...,
-  headers=..., http1=..., follow_safe=..., base_url=..., retry=...,
-  raise_for_status=...)` reuses connections and cookies across requests.
+- `requests_core.Session(profile=..., timeout=..., verify=..., proxy=...,
+  proxy_auth=..., headers=..., http1=..., follow_safe=..., base_url=...,
+  retry=..., raise_for_status=...)` reuses connections and cookies across requests.
   Use one session per thread: every engine call blocks the calling thread and
   a handle is not thread-safe.
 - Per request: `headers`, `body`, `data` (dict/pairs → form-encoded), `json`,
   `files` (multipart, binary-safe), `params`, `cookies`, `auth` (Basic),
-  `allow_redirects`, `retry`, `raise_for_status`, `timeout`.
+  `allow_redirects`, `retry`, `raise_for_status`, `timeout`, `stream`.
+- `Session(verify=False)` is curl's `-k`: the certificate chain and hostname are
+  not checked, everything else (including the TLS ClientHello) is unchanged.
+- `session.websocket(url)` returns a `WebSocket`: `send_text`/`send_bytes`,
+  `recv()` (a `{"kind","body","body_is_text"}` frame) and `close()`. The upgrade
+  carries the profile's ClientHello and the preset's WebSocket headers.
   Redirects are followed by default; `allow_redirects=False` stops at the first
   response, `follow_safe=True` also refuses redirects to private addresses.
   Form encoding, multipart, Basic auth and cookies are assembled in Python
@@ -84,16 +89,19 @@ pretend otherwise:
   calls: one takes a length-delimited byte body without headers, the other takes
   a string body with headers. The wrapper raises `ValueError` rather than
   dropping one side. Set a `Content-Type` on the `Session` instead.
-- **TLS verification is always on.** `verify=False` raises; the ABI has no switch.
-- **No streaming.** A response is delivered whole as JSON (text, or lowercase
-  hex for binary), so `iter_content` / `stream=` are not provided.
+- **`verify=False` works.** ABI 3's `insecure` key skips the certificate chain
+  and hostname checks on the connector; the ClientHello is unchanged.
+- **Streaming is incremental, not lazy.** `stream=True` reads the body through
+  ABI 3's chunk callback; the bytes are decoded as they arrive but collected into
+  the `Response` before it is returned, so `iter_content` on a live socket is not
+  what this does.
 
 ## Built case by case from the engine's own contract
 
 The engine publishes two machine-readable files, and this package vendors
 them next to the library:
 
-- `abi-lock.json` — all 17 `rci_*` functions with their exact C signatures and
+- `abi-lock.json` — all 22 `rci_*` functions with their exact C signatures and
   the ABI version each arrived in;
 - `abi-shapes.json` — the frozen key set of every structured JSON return.
 
@@ -107,7 +115,7 @@ maps onto a locked function, so the Python surface cannot drift from the ABI
 that the Java/Go/Node/PHP/C#/Ruby/Dart bindings read too.
 
 This is what keeps the languages consistent: none of them invents surface —
-they all speak the same 17 functions and the same JSON keys. `abi-lock.json`
+they all speak the same 22 functions and the same JSON keys. `abi-lock.json`
 and `abi-shapes.json` are part of `MANIFEST.json`, so an edit to either fails
 `native_versions.py check`.
 

@@ -47,7 +47,9 @@ ROUTES = {
     "library": ["(loader, no native call)"],
     "request/get/post/put/patch/delete/head/options": ["rci_client_new_with_options", "rci_request", "rci_request_with", "rci_client_free"],
     "Session": ["rci_client_new_with_options", "rci_request", "rci_request_with",
-                 "rci_client_last_headers", "rci_client_activity", "rci_client_profile", "rci_client_free"],
+                 "rci_client_last_headers", "rci_client_activity", "rci_client_profile", "rci_client_free",
+                 "rci_request_stream", "rci_websocket_open", "rci_websocket_send",
+                 "rci_websocket_recv", "rci_websocket_close"],
     "Response": ["(pure Python, decodes a response JSON)"],
 }
 

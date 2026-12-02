@@ -1,9 +1,14 @@
-"""ctypes binding for the embedded rust-curl-impersonate C ABI (v2).
+"""ctypes binding for the embedded rust-curl-impersonate C ABI (v3).
 
 The native library ships under ``requests_core/native/<platform>/`` and the
 ctypes signatures are read from ``rci.h`` next to it, never typed by hand.
-This layer only wraps the 17 ABI functions; the public, requests-shaped API
+This layer only wraps the 20 ABI functions; the public, requests-shaped API
 lives in :mod:`requests_core`.
+
+ABI 3 adds ``rci_request_stream`` (a per-chunk callback instead of one JSON
+document), ``rci_websocket_open``/``rci_websocket_send`` and
+``rci_websocket_recv``/``rci_websocket_close``. ABI 3 keeps every ABI 2
+signature, so a library built for either version loads.
 
 Ownership rules the C ABI forces on ctypes:
 
@@ -25,9 +30,14 @@ import platform
 import re
 import sys
 import warnings
-from typing import Any, Iterator, Sequence
+from typing import Any, Callable, Iterator, Sequence
 
-ABI_VERSION = 2
+ABI_VERSION = 3
+
+# One response buffer chunk handed to the streaming callback. 64 KiB matches
+# the engine's own read size, so a large body makes one ctypes call per 64 KiB
+# rather than one per network read.
+STREAM_CHUNK = 64 * 1024
 
 _PLATFORM_TRIPLES = {
     ("Linux", "x86_64"): "x86_64-unknown-linux-gnu",
@@ -170,9 +180,20 @@ _CTYPES = {
     "uint32_t": ctypes.c_uint32,
     "uint16_t": ctypes.c_uint16,
     "int": ctypes.c_int,
+    "uint64_t": ctypes.c_uint64,
     "size_t": ctypes.c_size_t,
     "bool": ctypes.c_bool,
 }
+
+# A C function pointer. ABI 3's streaming call takes one; ctypes passes a C
+# callback when the argument type is nullary.
+_FUNCTION_POINTER = ctypes.c_void_p
+
+# The chunk callback returns an int: 0 keeps reading, 1 aborts. Returning
+# `None` here would leave the Rust side reading a garbage return value off the
+# stack. The head callback returns void.
+_STREAM_CALLBACK = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t)
+_HEAD_CALLBACK = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_uint16, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p)
 
 _PROTOTYPE = re.compile(
     r"^\s*"
@@ -204,6 +225,8 @@ def _argument_type(spelling: str) -> Any:
     spelling = " ".join(spelling.split())
     if spelling in _CTYPES:
         return _CTYPES[spelling]
+    if spelling.startswith("RciHeadCallback") or spelling.startswith("RciChunkCallback"):
+        return _FUNCTION_POINTER
     if spelling.startswith("const ") and spelling.endswith(" *"):
         if spelling[len("const "): -2].strip() == "char":
             return ctypes.c_char_p
@@ -257,6 +280,16 @@ _BUILTIN_SIGNATURES = {
     "rci_load_fingerprints": (ctypes.c_void_p, [ctypes.c_char_p], True),
     "rci_last_error": (ctypes.c_char_p, [], False),
     "rci_string_free": (None, [ctypes.c_void_p], False),
+    # ABI 3: streaming and WebSocket.
+    "rci_request_stream": (ctypes.c_void_p,
+                           [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p,
+                            ctypes.c_char_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p], True),
+    "rci_websocket_open": (ctypes.c_void_p,
+                           [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_char_p], True),
+    "rci_websocket_send": (ctypes.c_void_p,
+                           [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int], True),
+    "rci_websocket_recv": (ctypes.c_void_p, [ctypes.c_void_p], True),
+    "rci_websocket_close": (ctypes.c_void_p, [ctypes.c_void_p], True),
 }
 
 
@@ -265,7 +298,7 @@ _BUILTIN_SIGNATURES = {
 # ---------------------------------------------------------------------------
 
 class Library:
-    """The loaded shared library, with all 17 signatures applied."""
+    """The loaded shared library, with all 20 signatures applied."""
 
     def __init__(self, path: str | None = None, loader: Any = None) -> None:
         library_path, header = find_library(path)
@@ -384,6 +417,51 @@ class Library:
     def http3_get(self, profile: str, addr: str, host: str, path: str) -> dict[str, Any]:
         return self._take(self.dll.rci_http3_get(profile.encode(), addr.encode(), host.encode(), path.encode()))
 
+    def stream(self, handle: "Handle", method: str, url: str, headers: Sequence[Sequence[str]] | None,
+               body: bytes | None, on_head: Callable[[int, str, str, list[list[str]]], None],
+               on_chunk: Callable[[bytes], None]) -> None:
+        """Write ABI 3's incremental response into two Python callables.
+
+        ``on_head`` runs once with status, version, final URL and headers;
+        ``on_chunk`` runs per 64 KiB of body. Both run inside the blocking
+        ``rci_request_stream`` call, on this thread.
+        """
+        headers_json = json.dumps(list(headers)) if headers else None
+
+        def _head(_userdata: int, status: int, version: bytes | None, url: bytes | None, head_headers: bytes | None) -> None:
+            on_head(int(status), (version or b"").decode("utf-8", "replace"),
+                    (url or b"").decode("utf-8", "replace"),
+                    json.loads((head_headers or b"[]").decode("utf-8")))
+
+        def _chunk(_userdata: int, pointer: int, length: int) -> int:
+            if length:
+                on_chunk(ctypes.string_at(pointer, length))
+            return 0
+
+        head_callback = _HEAD_CALLBACK(_head)
+        chunk_callback = _STREAM_CALLBACK(_chunk)
+        self._check_stream_error(self.dll.rci_request_stream(
+            handle._handle, method.encode(), url.encode(),
+            headers_json.encode() if headers_json is not None else None,
+            # `body` is `const char *` in rci.h: bytes with an implicit NUL
+            # is what c_char_p takes; a body with an embedded NUL is not
+            # representable on this call, so it is refused rather than cut.
+            (body if body else None),
+            ctypes.cast(head_callback, ctypes.c_void_p),
+            ctypes.cast(chunk_callback, ctypes.c_void_p),
+            None,
+        ))
+
+    def _check_stream_error(self, pointer: Any) -> None:
+        if not pointer:
+            raise RciError(self.last_error())
+        try:
+            reply = json.loads(ctypes.string_at(pointer).decode("utf-8"))
+        finally:
+            self.dll.rci_string_free(pointer)
+        if "error" in reply:
+            raise RciError(reply["error"])
+
     def load_fingerprints(self, document: Any) -> None:
         text = json.dumps(document) if isinstance(document, (dict, list)) else str(document)
         reply = self._take(self.dll.rci_load_fingerprints(text.encode()))
@@ -439,6 +517,33 @@ class Handle:
     def wire_profile(self) -> str:
         self._check()
         return self._lib._take_text(self._lib.dll.rci_client_profile(self._handle))
+
+    # -- ABI 3: WebSocket ---------------------------------------------------
+    def websocket_open(self, url: str) -> None:
+        self._check()
+        reply = self._lib._take(self._lib.dll.rci_websocket_open(self._handle, url.encode(), None))
+        if "error" in reply:
+            raise RciError(reply["error"])
+
+    def websocket_send(self, payload: bytes, binary: bool = True) -> None:
+        self._check()
+        buffer = ctypes.create_string_buffer(payload, len(payload))
+        reply = self._lib._take(self._lib.dll.rci_websocket_send(
+            self._handle, ctypes.cast(buffer, ctypes.c_void_p), len(payload), binary))
+        if "error" in reply:
+            raise RciError(reply["error"])
+
+    def websocket_recv(self) -> dict[str, Any]:
+        self._check()
+        reply = self._lib._take(self._lib.dll.rci_websocket_recv(self._handle))
+        if "error" in reply:
+            raise RciError(reply["error"])
+        return reply
+
+    def websocket_close(self) -> None:
+        if not self._handle:
+            return
+        self._lib.dll.rci_websocket_close(self._handle)
 
     def _check(self) -> None:
         if not self._handle:

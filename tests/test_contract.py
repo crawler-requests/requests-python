@@ -19,9 +19,10 @@ from tests.server import Server
 
 def test_lock_and_shapes_are_vendored():
     assert _contract.load_lock()["abi"] == rc.ABI_VERSION
-    assert len(_contract.load_lock()["functions"]) == 17
+    assert len(_contract.load_lock()["functions"]) == 22
     assert set(_contract.load_shapes()["responses"]) == {
-        "rci_profile_info", "rci_request", "rci_http3_get", "rci_client_activity"}
+        "rci_profile_info", "rci_request", "rci_http3_get", "rci_client_activity",
+        "rci_request_stream", "rci_websocket_recv"}
 
 
 def test_every_locked_function_is_declared_and_exported():
@@ -131,3 +132,11 @@ def test_every_public_api_entry_maps_to_a_locked_function():
     # The requests-shaped verbs are not ABI functions: they are rci_request /
     # rci_request_with driven by a handle, documented as such.
     assert not ({"get", "post", "Session", "Response"} & lock)
+
+
+def test_abi3_functions_are_bound_and_exported():
+    """ABI 3's five new functions are declared, bound and exported."""
+    for name in ("rci_request_stream", "rci_websocket_open", "rci_websocket_send",
+                 "rci_websocket_recv", "rci_websocket_close"):
+        assert name in _ffi._BUILTIN_SIGNATURES, name
+        assert hasattr(rc.library().dll, name), name

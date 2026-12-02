@@ -137,9 +137,10 @@ def test_session_http1_option(server):
         assert session.get(f"{server.base}/index.html").status_code == 200
 
 
-def test_session_verify_false_refused():
-    with pytest.raises(ValueError):
-        rc.Session(verify=False)
+def test_session_verify_false_is_accepted():
+    # ABI 3's `insecure` option: the handle builds and the client is usable.
+    with rc.Session(verify=False) as session:
+        assert session.wire_profile == "chrome150"
 
 
 def test_session_bad_proxy_refused():

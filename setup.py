@@ -27,7 +27,7 @@ def host_native_files() -> list[str]:
         path = Path(directory)
         # Only vendored directories are packaged; an explicit env override may
         # point elsewhere and must not leak a user's local build into a wheel.
-        if not path.is_dir() or path != NATIVE and NATIVE not in path.parents:
+        if not path.is_dir() or (path != NATIVE and NATIVE not in path.parents):
             continue
         for pattern in NATIVE_PATTERNS:
             for file in sorted(path.glob(pattern)):

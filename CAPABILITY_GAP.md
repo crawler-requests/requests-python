@@ -27,12 +27,12 @@
 | `raise_for_status` 自动 | 请求级 | ✅ 会话级默认 + 每请求覆盖 | 已实现 |
 | `base_url` | 请求级 | ✅ 已实现 | 已实现 |
 | 代理认证 `proxy_auth` | 请求级 + ABI `proxy` 键 | ✅ 已实现（凭据折进 proxy URL） | 已实现 |
-| `verify=False` | **native**（wreq 有 `cert_verification`，ABI 未暴露） | ❌ 只报错 | 扩 ABI：加 `insecure` 键 |
+| `verify=False` | **native**（ABI 3 `insecure` 键） | ✅ 已实现（连接器跳过证书链与主机名校验，ClientHello 不变） | 无 |
 | 自定义 `ja3` / `akamai` / `perk` | **native** | ❌ 只能 preset | 扩 ABI：加 `ja3` 等键 |
 | `extra_fp`（TLS 覆盖细节） | **native** | ❌ | 扩 ABI |
-| 流式 `stream` / `iter_content` / `iter_lines` | **native**（需逐块回调，ABI 是整包 JSON） | ❌ | 扩 ABI：加流式回调函数 |
+| 流式 `stream` / `iter_content` / `iter_lines` | **native**（ABI 3 `rci_request_stream` 逐块回调） | ✅ `stream=True` 已实现 | 无 |
 | 异步 `AsyncSession` | native 事件循环 + Python 线程池 | ❌ | 先 ABI 加流式/非阻塞，再 Python 做 asyncio |
-| WebSocket | **native**（引擎有 `websocket`，ABI 无） | ❌ | 扩 ABI：加 ws 函数 |
+| WebSocket | **native**（ABI 3 四个 ws 函数） | ✅ `session.websocket()` 已实现 | 无 |
 | HTTP/3 完整 `v3` | native（引擎有 h3） | ⚠️ 只有 `http3_get` 单发（本机 UDP 出站不可达，未验证成功） | 扩 ABI 的 h3 通用请求 |
 | `CacheBackend` 缓存 | 请求级（可选） | ❌ | 纯 Python（可选） |
 | CLI | 请求级 | ❌ | 纯 Python |
@@ -41,9 +41,10 @@
 
 - **纯 Python 已落地（第一、二批）**：表单、multipart、cookies、auth、`base_url`、每请求头合并、`retry`、`raise_for_status` 开关、`proxy_auth`。共 32 项测试（`tests/test_encoders.py` + `tests/test_session_extras.py`）。
 - **纯 Python 待抄**：可选 `CacheBackend`、CLI。
-- **必须扩 C ABI（且要 bump 到 ABI 3，只加不改）**：`insecure`（verify=False）、`ja3`/`akamai`/`perk`/`extra_fp`、
-  流式回调、WebSocket。这些在引擎里**已经存在**，缺的是导出，不是实现。
-- **异步**：依赖流式/非阻塞的 ABI，属于第二步。
+- **ABI 3 已落地（只加不改，22 个函数）**：`insecure`（verify=False）、`rci_request_stream`（流式回调）、
+  `rci_websocket_open/send/recv/close`。这些在引擎里本来就有，ABI 3 补上了导出。
+- **仍缺的 native 项**：`ja3`/`akamai`/`perk`/`extra_fp` 自定义指纹（引擎只能选 preset），以及真正的
+  非阻塞/异步 ABI。异步目前靠 Python 线程池包同步调用，多线程共用一个 handle 是被禁止的。
 
 > 一句话：你判断对了一半——大量请求级能力确实是 Python 抄来就行；但「verify=False、自定义 JA3、流式、WebSocket、异步」
 > 是 native 没导出的能力，Python 层抄不动，必须扩 ABI。先做纯 Python 那批，再动 ABI 3。

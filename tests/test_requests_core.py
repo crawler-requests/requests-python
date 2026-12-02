@@ -28,11 +28,11 @@ def server():
     instance.close()
 
 
-def test_embedded_library_is_found_and_is_abi_v2():
+def test_embedded_library_is_found_and_is_abi_v3():
     path, header = find_library()
     assert os.path.isfile(path)
     assert header and os.path.basename(header) == "rci.h"
-    assert rc.version() == 2
+    assert rc.version() == 3
 
 
 def test_native_is_loaded_in_process_by_the_os_dynamic_loader():
@@ -221,9 +221,9 @@ def test_raise_for_status(server):
         r.raise_for_status()
 
 
-def test_verify_false_is_rejected():
-    with pytest.raises(ValueError):
-        rc.Session(verify=False)
+def test_verify_false_is_accepted():
+    with rc.Session(verify=False) as session:
+        assert session.wire_profile == "chrome150"
 
 
 def test_unknown_profile_raises():
