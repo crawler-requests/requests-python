@@ -1,0 +1,185 @@
+# requests-python
+
+[English](README.md) | **简体中文**
+
+一个 `requests` 风格的 Python HTTP 客户端，浏览器指纹是真实的：每个请求都会发出所选
+Chrome / Firefox / Safari / okhttp 预设的 TLS ClientHello、HTTP/2 SETTINGS 和伪头顺序。
+指纹引擎只有一份，用 Rust 实现
+（[rust-curl-impersonate](https://github.com/crawler-requests/rust-curl-impersonate)），
+以 C ABI 动态库随包发布——没有子进程，不查系统 `libcurl-impersonate`，只走 `ctypes`。
+
+```python
+import requests_core as requests
+
+r = requests.get("https://tls.peet.ws/api/all", profile="chrome150")
+echo = r.json()
+print(r.status_code, r.http_version)      # 200 HTTP/2.0
+print(echo["tls"]["ja4"])                 # t13d1516h2_8daaf6152771_d8a2da3f94cd
+```
+
+## 为什么还要另一个客户端？
+
+`curl_cffi` 也做浏览器伪装。区别在引擎和打包方式：
+
+| | requests_core | curl_cffi |
+|---|---|---|
+| 引擎语言 | Rust（`wreq` + BoringSSL） | C（`libcurl-impersonate`） |
+| 访问原生代码的方式 | 进程内 `ctypes` 加载每个平台一份动态库 | 进程内 cffi 加载 libcurl |
+| 可选指纹 | 48 个 curl-impersonate 预设 **加上**约 290 条从真实浏览器/运行时进程抓取的指纹库记录（Chromium 156–160、Firefox 158–162、Go、Java、Node、curl ……） | curl-impersonate 预设 |
+| 新增指纹 | 运行时注册 JSON 记录（`load_fingerprints`），或直接改库 | 重新编译 libcurl |
+| 与其它语言打通 | 一份 C ABI（`rci.h`，22 个函数），Java、Go、Node、PHP、C#、Ruby、Dart 绑定都读同一份头文件 | 只有自己的 Python 绑定 |
+
+两者都对能力边界诚实：Rust 引擎的 ClientHello 由 BoringSSL 发出，抓包里有、BoringSSL
+发不出的扩展会写进记录的 `deviation`，而不是悄悄丢掉。
+
+## 安装
+
+```bash
+pip install .                      # 构建 wheel，内含当前平台的动态库
+python3 scripts/embed_native.py    # 仅当 requests_core/native/ 缺失时
+```
+
+一个 wheel 只带一个平台的动态库（10–12 MB）；仓库里已 vendored Linux（gnu 与 musl）、
+macOS、Windows 的 x86_64 与 aarch64，因此克隆下来在任何平台都能直接用。
+
+要求 Python 3.8+；运行时不依赖 Rust 工具链，也没有其它 Python 依赖。
+
+## API
+
+模块级动词——每次调用开一个短生命周期会话：
+
+```python
+requests_core.request(method, url, **kw)
+requests_core.get / post / put / patch / delete / head / options(url, **kw)
+```
+
+会话——复用连接和 Cookie，并持有会话级默认值：
+
+```python
+Session(profile=..., timeout=..., verify=..., proxy=..., proxy_auth=...,
+        headers=..., http1=..., follow_safe=..., base_url=..., retry=...,
+        raise_for_status=...)
+```
+
+- **一个线程一个会话。** 每次引擎调用都会阻塞调用线程，句柄不是线程安全的。
+- 每个请求支持：`headers`、`body`、`data`（dict/pairs → 表单编码）、`json`、
+  `files`（multipart，二进制安全）、`params`、`cookies`、`auth`（Basic）、
+  `allow_redirects`、`retry`、`raise_for_status`、`timeout`、`stream`。
+  默认跟随重定向；`allow_redirects=False` 在第一个响应处停下，`follow_safe=True`
+  还会拒绝跳转到私网地址。
+- `Session(verify=False)` 等价于 curl 的 `-k`：不校验证书链和主机名；其余一切（包括
+  TLS ClientHello）都不变。
+- `session.websocket(url)` 返回一个 `WebSocket`，有 `send_text` / `send_bytes`、
+  `recv()`（返回 `{"kind","body","body_is_text"}` 帧）和 `close()`。升级请求走同一个
+  模拟客户端，因此携带该 profile 的 ClientHello 与预设的 WebSocket 头。
+- `stream=True` 通过引擎的分块回调读取响应体，大响应是边到边消费，而不是整包一个
+  JSON 文档。
+- `profile` 是 `requests_core.profiles()` 里的任意名字：48 个预设
+  （`chrome150`、`firefox155`、`safari260`、`okhttp5`、`tor145` ……）加上指纹库记录
+  （`chrome160`、`go1.23` ……）。默认 `chrome150`。`profile_info(name)` 返回
+  family、platform、fidelity、deviation 以及是否有 HTTP/3。
+- `load_fingerprints(document)` 为当前进程注册记录——单条记录、一个列表，或
+  `{"fingerprints": [...]}`。
+- `http3_get(profile, addr, host, path)` 通过 QUIC 发一个 GET。
+- `Response` 暴露 `status_code`、`http_version`、`url`、`headers`（大小写不敏感）、
+  `text`、`content`、`json()`、`raise_for_status()`、`ok`、`cookies`、`redirects`。
+  非 UTF-8 响应体通过 `content` 作为字节返回；此时 `text` 会抛错。
+
+表单编码、multipart、Basic auth 和 Cookie 都在 Python 侧组装
+（`requests_core/_encode.py`），做法与 curl_cffi 一致，所以不需要更宽的 ABI。
+
+## 原生库是怎么加载的
+
+各操作系统自己的动态链接器，经标准库调用——不是子进程，也不是外部 CLI：
+
+| 系统 | 文件 | 加载器 |
+|---|---|---|
+| Linux | `librust_curl_impersonate_ffi.so` | glibc `dlopen` |
+| macOS | `librust_curl_impersonate_ffi.dylib` | `dyld` |
+| Windows | `rust_curl_impersonate_ffi.dll` | `LoadLibrary` |
+
+`ctypes.CDLL(path)` 调 CPython 的 `_ctypes` 扩展，后者调上述加载器，把库映射进解释器
+的地址空间（Linux 上加载后可在 `/proc/self/maps` 里看到）。
+`tests/test_requests_core.py` 同时断言加载方式是进程内 `ctypes.CDLL`，且包内不含任何
+`subprocess`/exec 调用。
+
+## C ABI 的边界
+
+摆出来，而不是糊弄过去：
+
+- **一个线程一个句柄。** 每次调用都会阻塞。
+- **二进制 body 不能配逐请求头。** ABI 有两个请求调用：一个收按长度限定的字节 body
+  且不带头，另一个收字符串 body 且带头。封装层会抛 `ValueError`，而不是丢掉其中一边；
+  需要 Content-Type 时请设在 `Session` 上。
+- **流式是增量读取，不是惰性迭代。** `stream=True` 会边接收边解码，但在返回前仍把 body
+  收进 `Response`，所以「在活动 socket 上 `iter_content`」目前还不是它的语义。
+- **自定义 JA3 / akamai / extra_fp 字符串**尚不接受；选 ClientHello 的受支持方式是
+  引擎的预设和指纹库记录。
+
+## 按引擎自己的契约逐项实现
+
+引擎发布两份机器可读文件，随库一起 vendored：
+
+- `abi-lock.json`——全部 22 个 `rci_*` 函数的精确 C 签名，以及每个函数进入契约时的 ABI 版本；
+- `abi-shapes.json`——每个结构化 JSON 返回值冻结的键集合。
+
+加载时 `requests_core/_contract.py` 用这两份文件校验 ctypes 层：锁里的每个函数都必须
+绑定、每个签名必须与锁里的拼写一致（`char *` 与 `const char *` 是所有权规则，所以
+算数），每个 JSON 返回必须恰好带上冻结的键。引擎新增而本绑定没绑的函数，会在加载时
+报错并点名。`tests/test_contract.py` 还断言每个公开入口都映射到一个锁定函数，因此
+Python 公开面不会漂移到 Java、Go、Node、PHP、C#、Ruby、Dart 绑定所读的同一份 ABI 之外。
+
+## 升级 vendored 库
+
+包在 `requests_core/native/MANIFEST.json` 里钉住一个引擎发版（tag、ABI 版本、每个
+vendored 文件的 sha256）。
+
+| 任务 | 命令 | 网络 |
+|---|---|---|
+| 升级到最新发版 | `python3 scripts/embed_native.py` | 从 GitHub release 下载（无需 API token） |
+| 升级到指定 tag | `python3 scripts/embed_native.py --tag v0.4.0` | 同上 |
+| 从本地 Rust 构建 vendored | `python3 scripts/embed_native.py --from-dir ~/.../rust-curl-impersonate` | 无 |
+| 从已下载的压缩包 vendored | `python3 scripts/embed_native.py --from-archives <dir> --tag v0.3.0` | 无 |
+| 查看钉住的 tag / ABI | `python3 scripts/native_versions.py status` | 无 |
+| CI 门禁：文件未变、宿主 ABI ≥ manifest | `python3 scripts/native_versions.py check` | 无 |
+
+每个压缩包解包前都会对照 release 的 `SHA256SUMS` 校验，最新 tag 从
+`/releases/latest` 的重定向里读，不需要 API token。兼容性遵循上游契约：ABI 3 保留
+ABI 2 的全部签名、只追加函数，所以本绑定接受任意 `>= 2` 的库；更旧的库会在加载时报错
+并附带确切版本号。
+
+## 目录
+
+```
+requests_core/
+  __init__.py       requests 风格的公开 API、Session、WebSocket、Response
+  _ffi.py           ctypes 绑定；签名从随包的 rci.h 解析
+  _contract.py      按 abi-lock.json / abi-shapes.json 做运行时校验
+  _encode.py        表单、multipart、Basic auth、Cookie 头
+  _response.py      Response 对象
+  _structures.py    大小写不敏感的 headers
+  native/<triple>/  动态库 + rci.h
+  native/MANIFEST.json      钉住的 tag、ABI、每个 vendored 文件的 sha256
+scripts/embed_native.py     从 release、本地构建或压缩包刷新 native/
+scripts/native_versions.py  manifest 刷新 / 校验 / 状态
+scripts/api_audit.py        原生函数与 Python 公开面的对齐审计
+tests/                      针对本地服务器的离线 pytest 套件
+example/                    可运行示例
+```
+
+## 开发
+
+```bash
+python3 scripts/embed_native.py --target x86_64-unknown-linux-gnu   # 为本机 vendored
+python3 -m pytest tests -q                                          # 离线
+REQUESTS_CORE_LIVE=1 python3 -m pytest tests -q                     # 另加公网 JA4 校验
+python3 scripts/api_audit.py                                        # 公开面对齐
+```
+
+## 历史
+
+本仓库最初是 [wangluozhe/requests-go](https://github.com/wangluozhe/requests-go) 的
+fork——那是一个基于 Go 引擎的封装。那段 Go 代码已经删掉；现在的代码是在
+`requests_core` 和它内嵌的 rust-curl-impersonate 之上的完整重写。
+
+License: MIT。

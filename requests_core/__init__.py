@@ -3,7 +3,7 @@
 The browser-fingerprint logic lives in the Rust crate
 https://github.com/crawler-requests/rust-curl-impersonate and is shipped into
 this package as one shared library per platform under ``native/``. Every
-request reaches that library through its C ABI (v2, ``rci.h``) with ctypes;
+request reaches that library through its C ABI (v3, ``rci.h``) with ctypes;
 there is no subprocess and no libcurl lookup.
 """
 from __future__ import annotations
