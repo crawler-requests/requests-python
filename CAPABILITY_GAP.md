@@ -40,9 +40,11 @@
 | `iter_content` / `iter_lines` | 请求级（引擎已整包返回） | ✅ 已实现（解码后的切片迭代，不是活动 socket） | 无 |
 | WebSocket 握手自定义头 | ABI 3 `headers_json` | ✅ 已实现（`session.websocket(url, headers=...)`） | 无 |
 | `referer` / `accept_encoding` / `default_encoding` / `discard_cookies` / `content_callback` | 请求级 | ✅ 已实现 | 无 |
-| `interface`（绑网卡） | **native**（wreq 有 `interface`，ABI 未暴露） | ❌ | 扩 ABI |
-| `cert`（客户端证书 mTLS） | **native**（wreq 有 `tls_identity`，ABI 未暴露） | ❌ | 扩 ABI |
-| 读超时/连接超时拆分 | **native**（ABI 只有整体 `timeout_ms`） | ⚠️ 只有整体超时 | 扩 ABI |
+| `interface`（绑网卡） | **native**（ABI 4 `interface` 键） | ✅ 已实现 | 无 |
+| `cert`（客户端证书 mTLS） | **native**（ABI 4 `pkcs12_base64`/`pkcs12_password`） | ✅ Rust 侧已暴露；Python 侧待接 `Session(cert=...)` | 接参数即可 |
+| 读超时/连接超时拆分 | **native**（ABI 4 `connect_timeout_ms`） | ✅ Rust 侧已暴露；Python 侧待接 | 接参数即可 |
+| 逐请求 timeout / 重定向策略 | **native**（ABI 4 `rci_request_with_options`） | ✅ 已实现（`timeout=` 走该调用，返回带 `elapsed_ms`/`primary_ip` 等） | 无 |
+| 引擎 cookie jar（带属性） | **native**（ABI 4 `rci_client_cookies`） | ✅ 已实现（`Session.cookie_jar()`） | 无 |
 | CLI | 请求级 | ❌ | 纯 Python |
 
 ## 结论：能抄的抄，抄不了的扩 ABI
