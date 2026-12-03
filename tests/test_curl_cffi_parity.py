@@ -271,3 +271,18 @@ def test_redirect_history_and_redirect_url(server):
     assert r.history[0]["status_code"] == 302
     assert r.redirect_url == r.url
     assert r.redirect_count >= 2
+
+
+def test_session_upkeep_does_not_break_later_requests(server):
+    with rc.Session() as session:
+        session.get(f"{server.base}/index.html")
+        assert session.upkeep() >= 0
+        assert session.get(f"{server.base}/index.html").status_code == 200
+
+
+def test_terminate_is_idempotent(server):
+    with rc.Session() as session:
+        session.terminate()
+        session.terminate()
+        session.reset_terminate()
+        assert session.get(f"{server.base}/index.html").status_code == 200
