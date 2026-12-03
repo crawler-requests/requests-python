@@ -210,6 +210,8 @@ profile 换掉。
 - **二进制 body 不能配逐请求头。** ABI 有两个请求调用：一个收按长度限定的字节 body
   且不带头，另一个收字符串 body 且带头。封装层会抛 `ValueError`，而不是丢掉其中一边；
   需要 Content-Type 时请设在 `Session` 上。
+- **`thread="gevent"/"eventlet"` 真的走那个库的协作式线程池**（与 curl_cffi 同
+  语义）；库没装时退回普通调用并 warning。
 - **`ja3=` / `akamai=` / `perk=` 都是句柄级设置**（cipher 与曲线列表、h2 SETTINGS
   形状、h3 SETTINGS/伪头顺序/QUIC 传输参数）。`extra_fp` 调整同一句柄的单个字段。
 

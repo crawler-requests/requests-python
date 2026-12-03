@@ -125,8 +125,10 @@
 
 - [~] `Response.history`：curl_cffi 自己的 `history` 恒为空列表
       （`_parse_response` 里是 `TODO: history urls`）；本包填真实 hop，属于超出对齐。
-- [~] `thread="gevent"/"eventlet"`：接受并 warning（引擎调用本身已阻塞，
-      换线程池没有收益）。
+- [x] `thread="gevent"/"eventlet"`：与 curl_cffi 同语义——请求交给那个库的
+      协作式线程池执行（`gevent.get_hub().threadpool.spawn(...).get()` /
+      `eventlet.tpool.execute`），调用方 greenlet 不再被阻塞。库没装时退回普通
+      调用并发 warning。
 - [~] `http_version="v3"` 的「h3 失败后回落 h2/h1」：引擎的请求级 h3 选项只
       有严格模式，已发 warning 说明（`v3only` 是真严格模式，可用）。
 - [~] `rci_request_upload`（流式读回调上传）：引擎有，但 curl_cffi 0.15 的

@@ -7,6 +7,7 @@ frame tuple.
 """
 from __future__ import annotations
 
+import importlib.util
 import inspect
 import warnings
 
@@ -110,12 +111,20 @@ def test_websocket_callback_assigned_on_the_socket_is_called(ws_server):
     assert seen == ["hello"]
 
 
-def test_session_thread_gevent_is_accepted_with_a_warning():
+def test_session_thread_gevent_runs_the_request_through_its_pool(server):
+    """curl_cffi hands `c.perform` to the library's cooperative pool."""
+    if importlib.util.find_spec("gevent") is None:
+        pytest.skip("gevent is not installed")
+    with rc.Session(thread="gevent") as session:
+        assert session.get(f"{server.base}/index.html").status_code == 200
+
+
+def test_session_thread_without_the_library_warns(server):
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
-        with rc.Session(thread="gevent"):
-            pass
-    assert any("gevent" in str(item.message) for item in caught)
+        with rc.Session(thread="eventlet") as session:
+            if importlib.util.find_spec("eventlet") is None:
+                assert any("eventlet" in str(item.message) for item in caught)
 
 
 def test_session_thread_rejects_an_unknown_pool():

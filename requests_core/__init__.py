@@ -462,10 +462,10 @@ class Session:
         pool_max_idle_per_host = kwargs.pop("pool_max_idle_per_host", None)
         stream_buffer_chunks = kwargs.pop("stream_buffer_chunks", None)
         pkcs12 = kwargs.pop("_pkcs12", None)
+        self.thread = kwargs.pop("thread", None)
         self.debug = bool(kwargs.pop("debug", False))
         self.discard_cookies = bool(kwargs.pop("discard_cookies", False))
         self.response_class = kwargs.pop("response_class", None) or Response
-        thread = kwargs.pop("thread", None)
         kwargs.pop("use_thread_local_curl", None)
         prebuilt_curl = kwargs.pop("curl", None)
         # `Session(curl_obj)` in curl_cffi: the first positional argument is a
@@ -476,14 +476,17 @@ class Session:
             profile = None
         if kwargs:
             raise TypeError(f"Session() got unexpected keyword arguments: {sorted(kwargs)}")
-        if thread is not None:
-            if thread not in ("eventlet", "gevent"):
-                raise ValueError(f"thread must be 'eventlet' or 'gevent', not {thread!r}")
-            # curl_cffi swaps c.perform into that library's thread pool. The
-            # engine call is already blocking, so a thread pool adds nothing;
-            # the name is accepted and the warning says so.
-            warnings.warn(f"thread={thread!r} is accepted but the engine call already blocks "
-                          f"the caller; no eventlet/gevent pool is used", stacklevel=2)
+        if self.thread is not None:
+            if self.thread not in ("eventlet", "gevent"):
+                raise ValueError(f"thread must be 'eventlet' or 'gevent', not {self.thread!r}")
+            # curl_cffi runs `c.perform` inside that library's cooperative
+            # thread pool, so the calling greenlet is not blocked. The engine
+            # call is blocking too, so the same wrapper gives the same
+            # behaviour; without the library installed there is nothing to
+            # cooperate with, and the request falls back to the plain thread.
+            if not _thread_pool_installed(self.thread):
+                warnings.warn(f"thread={self.thread!r} needs the {self.thread} package; "
+                              "the request blocks the calling greenlet instead", stacklevel=2)
         # `verify=False` is ABI 3's `insecure` key: the connector skips the
         # certificate chain and hostname checks, the ClientHello is unchanged.
         options: dict[str, Any] = {}
@@ -1160,7 +1163,11 @@ class Session:
             pending = self._handle.start_request(method, url, options)
             job.append((pending, before))
             return None  # type: ignore[return-value]
-        reply = self._handle.request_with_options(method, url, options)
+        if getattr(self, "thread", None) and _thread_pool_installed(self.thread):
+            reply = _run_in_thread_pool(
+                self.thread, lambda: self._handle.request_with_options(method, url, options))
+        else:
+            reply = self._handle.request_with_options(method, url, options)
         if getattr(self, "debug", False):
             _emit_debug(reply.get("debug") or [])
         return self._finish(reply, self._handle, redirects_from=before)
@@ -2185,6 +2192,39 @@ def _parse_cookie_changes(lines: Iterable[str]) -> list[dict[str, Any]]:
             "HttpOnly": _flag.upper() in ("TRUE", "HTTPONLY"),
         })
     return cookies
+
+
+_THREAD_MODULES = {"eventlet": "eventlet", "gevent": "gevent"}
+
+
+def _thread_pool_installed(name: str) -> bool:
+    """Whether the cooperative-thread library curl_cffi's ``thread=`` names is usable."""
+    module = _THREAD_MODULES.get(name)
+    if module is None:
+        return False
+    try:
+        __import__(module)
+        return True
+    except (ImportError, ValueError):
+        return False
+
+
+def _run_in_thread_pool(name: str, call: Any) -> Any:
+    """Run ``call`` the way curl_cffi's ``thread=eventlet|gevent`` does.
+
+    Both libraries replace blocking calls with cooperative ones; handing the
+    blocking engine call to their pool is what makes the calling greenlet yield
+    instead of freezing the whole hub.
+    """
+    if name == "eventlet":
+        import eventlet.tpool
+
+        return eventlet.tpool.execute(call)
+    if name == "gevent":
+        import gevent
+
+        return gevent.get_hub().threadpool.spawn(call).get()
+    return call()
 
 
 def _can_job(session: "Session", kwargs: Mapping[str, Any]) -> bool:

@@ -237,6 +237,9 @@ Surfaced rather than papered over:
   calls: one takes a length-delimited byte body without headers, the other a
   string body with headers. The wrapper raises `ValueError` instead of
   dropping one side; set a `Content-Type` on the `Session` instead.
+- **`thread="gevent"/"eventlet"` runs the request in that library's
+  cooperative pool**, as curl_cffi does; without the package it falls back to
+  a blocking call and warns.
 - **`ja3=` / `akamai=` / `perk=` are handle-level settings** (cipher and
   curve lists, the h2 SETTINGS shape, the h3 SETTINGS/pseudo-order/QUIC
   parameters). `extra_fp` tunes individual fields of the same handle.
