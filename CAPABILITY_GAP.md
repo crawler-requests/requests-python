@@ -64,14 +64,14 @@
 | `default_headers` | 请求级 | 引擎的 `header_order`/`base_headers` 没暴露到请求调用 | 需扩 ABI |
 | `accept_encoding` | 请求级 | ✅ 已实现 | 无 |
 | `referer` / `default_encoding` / `quote` / `discard_cookies` / `content_callback` | 请求级 | ✅ 已实现（`quote` 之外的四个） | `quote` 可选 |
-| `max_recv_speed` | **native**（wreq 无限速） | — | 引擎不支持 |
+| `max_recv_speed` | **native**（ABI 4 请求选项 `max_recv_speed`） | ✅ 已实现 | 无 |
 | `multipart`（CurlMime） | 请求级 | `files=` 已覆盖常见用法；CurlMime 对象不可移植 | 不追 |
 | `impersonate` | 请求级 | ✅ 已实现（`impersonate="name[:no]"`） | 无 |
 | `ja3` / `akamai` | **native**（ABI 4 句柄键） | ✅ 已实现 | 无 |
 | `extra_fp` / `perk` | **native** | ❌ `extra_fp` 用记录字段；`perk` 无解析器 | 记录注册 / 不追 |
 
 结论：真正还缺的只有 2 项——`default_headers`（需把引擎的 header 顺序控制暴露到请求
-调用）与 `max_recv_speed`（wreq 没有限速）。`quote`、`CurlMime` 属于 curl_cffi 自己的对象
+调用）。`quote`、`CurlMime` 属于 curl_cffi 自己的对象
 模型，没有对齐价值。
 
 ## 最后核对（2026-12-03，完整面）
@@ -80,7 +80,7 @@
 
 | 层 | curl_cffi | 本包 | 说明 |
 |---|---|---|---|
-| `Session.request()` 参数 | 32 | 32 | 同名同义；`perk=`/`max_recv_speed=` 明确抛 `ValueError` 说明引擎无对应实现，其余全部可用 |
+| `Session.request()` 参数 | 32 | 32 | 同名同义；只有 `perk=` 抛 `ValueError`（引擎没有 PERK 解析器），其余全部可用 |
 | `Session` 方法 | 17 | 17 | `stream`/`trace`/`query`/`upkeep`/`ws_connect`/`terminate`/`reset_terminate` 均可用 |
 | `Response` 属性与方法 | 18 | 22 | 含四个 `a*` 异步变体；`markdown()` 在未装可选依赖时抛 `ImportError` |
 | 模块导出名 | 34 | 34 | 含 `AsyncSession`、`AsyncWebSocket`、`Cookies`、`CurlMime`、`ExtraFingerprints`、`RetryStrategy`、全部异常名 |
@@ -93,7 +93,7 @@
 | `extra_fp` 的 14 个字段 | `grease`/`permute_extensions`/`cert_compression`/`sigalgs`/`delegated_credentials`/`record_size_limit`/`http2_no_priority`/`form_boundary`/`split_cookies`/`http3_sigalgs`/`http3_extension_order` 全部有对应键 | ✅（`tls_min_version` < 1.2、`http2_stream_weight/exclusive` 抛错说明引擎无对应） |
 | `http_version='v2'/'v3'` | 请求选项 `http3`（`rci_request_with_options`）与 `http1_only` | ⚠️ `v3` 走 QUIC 单发；`v2` 已是预设默认，`v2tls`/`v2_prior_knowledge` 无独立开关 |
 | `timeout=(connect, read)` | 句柄 `connect_timeout_ms` + 请求 `timeout_ms` | ✅（总超时取两者较大值） |
-| `max_recv_speed` | 无限速 | ❌ 明确抛错 |
+| `max_recv_speed` | 请求选项 `max_recv_speed`（ABI 4） | ✅ 已实现（实测 1 MB @ 200 kB/s 用时 5.0 s） |
 | 异步 | 同步 ABI + 线程池 | ✅ `AsyncSession`/`Response.a*` 已实现（非真正非阻塞） |
 | WebSocket | ABI 3 四个函数 | ✅ |
 | HTTP/3 | `rci_http3_get` + 请求选项 `http3` | ✅ |

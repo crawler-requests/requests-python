@@ -67,9 +67,22 @@ def test_quote_encodes_spaces_in_the_path(server):
     assert "/a%20b/" in url
 
 
-def test_max_recv_speed_says_it_is_unsupported(server):
+def test_max_recv_speed_rejects_a_negative_rate(server):
     with pytest.raises(ValueError, match="max_recv_speed"):
-        rc.get(f"{server.base}/echo", max_recv_speed=1024)
+        rc.get(f"{server.base}/echo", max_recv_speed=-1)
+
+
+def test_max_recv_speed_throttles_the_download(server):
+    import time
+    payload = 1_000_000
+    body = "x" * payload
+    start = time.monotonic()
+    r = rc.post(f"{server.base}/echo", body=body, max_recv_speed=200_000)
+    elapsed = time.monotonic() - start
+    assert r.status_code == 200
+    # 1 MB at 200 kB/s is about five seconds; allow a wide margin for the
+    # local loopback but insist the rate cap was applied at all.
+    assert elapsed >= 2.0, elapsed
 
 
 def test_extra_fp_fields_reach_the_handle():

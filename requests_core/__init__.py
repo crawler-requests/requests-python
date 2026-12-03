@@ -283,7 +283,7 @@ class Session:
                  default_headers: bool = True, akamai: str | None = None,
                  perk: str | None = None,
                  extra_fp: Any = None, http_version: str | None = None,
-                 retry_statuses: Any = None,
+                 retry_statuses: Any = None, max_recv_speed: Any = 0,
                  _pkcs12: tuple[str, str] | None = None) -> None:
         # `verify=False` is ABI 3's `insecure` key: the connector skips the
         # certificate chain and hostname checks, the ClientHello is unchanged.
@@ -337,6 +337,7 @@ class Session:
             options["base_url"] = base_url.rstrip("/")
         self.retry = max(0, int(retry or 0))
         self.retry_statuses = set(int(code) for code in retry_statuses) if retry_statuses else None
+        self.max_recv_speed = int(max_recv_speed or 0)
         self.raise_for_status = raise_for_status
         self.max_filesize = _response_limit(max_filesize)
         self.cookies = _CookieJar(cookies)
@@ -382,12 +383,14 @@ class Session:
             files = multipart.as_files() if isinstance(multipart, CurlMime) else multipart
         if quote:
             url = quote_path_and_params(url, quote)
-        if max_recv_speed:
-            _max_recv_speed_check(max_recv_speed)
         if retries is not None:
             attempts = max(0, int(retries))
         self._request_timeout = timeout if isinstance(timeout, (int, float)) or timeout is None else None
         self._request_options = {}
+        if max_recv_speed or self.max_recv_speed:
+            rate = int(max_recv_speed or self.max_recv_speed)
+            _max_recv_speed_check(rate)
+            self._request_options["max_recv_speed"] = rate
         if http3 is not None:
             self._request_options["http3"] = _http3_option(http3)
         if max_redirects is not None:
@@ -1100,10 +1103,13 @@ def quote_path_and_params(url: str, quote_str: str = "") -> str:
 
 
 def _max_recv_speed_check(limit: Any) -> None:
-    """curl_cffi's ``max_recv_speed`` has no engine equivalent; say so once."""
-    raise ValueError(
-        "max_recv_speed= is not supported: the engine's read loop has no throttle "
-        "(curl's CURLOPT_MAX_RECV_SPEED_LARGE)")
+    """Validate ``max_recv_speed`` (curl's CURLOPT_MAX_RECV_SPEED_LARGE, bytes/s).
+
+    The engine throttles the download path itself, so this only rejects a
+    negative value.
+    """
+    if int(limit) < 0:
+        raise ValueError("max_recv_speed must be a non-negative byte rate")
 
 
 def _split_timeout(timeout: Any) -> tuple[float | None, dict[str, Any]]:
