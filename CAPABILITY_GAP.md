@@ -109,3 +109,21 @@
 
 > 一句话：你判断对了一半——大量请求级能力确实是 Python 抄来就行；但「verify=False、自定义 JA3、流式、WebSocket、异步」
 > 是 native 没导出的能力，Python 层抄不动，必须扩 ABI。先做纯 Python 那批，再动 ABI 3。
+
+## 逐层核对结果（2026-12-03 最终）
+
+`curl_cffi 0.15.0` 与本包的公开面已逐层、逐符号比对，**同名符号为 0 缺失**，
+且帮助类的**同名参数**也对齐（`tests/test_curl_cffi_parity.py` 逐层断言）：
+
+| 层 | curl_cffi | 本包 | 结果 |
+|---|---|---|---|
+| `Session.request()` 参数 | 32 | 32 | 全部同名；`perk=` 抛 `ValueError`（引擎无 PERK 解析器） |
+| `Session` 方法 | 17 | 17 | 含 `stream`/`trace`/`query`/`upkeep`/`ws_connect`/`terminate` |
+| `AsyncSession` 方法 | 16 | 16 | 含 `trace`/`query`/`stream`/`ws_connect` 与池管理空实现 |
+| `Response` 方法/属性 | 18 | 22 | 含 `a*` 异步变体、`markdown()`、`history`/`redirect_url` |
+| `WebSocket` / `AsyncWebSocket` | 17 / 24 | 17 / 24 | 含 `connect`/`run_forever`/`recv_fragment`/`send_binary`/`ping` |
+| `Cookies` / `Headers` / `CurlMime` | 6 / 8 / 4 | 6 / 8 / 4 | `get_dict`/`get_cookies_for_curl`/`multi_items`/`get_list`/`from_list` |
+| 模块导出名 | 34 | 34 | 含全部异常名、`AsyncSession`、`ExtraFingerprints`、`RetryStrategy` |
+
+只有一处是**功能**而非命名差距：`AsyncSession` 是同步引擎之上的线程池封装，
+不是真正的非阻塞 I/O；要真正异步需引擎提供非阻塞 ABI（当前 ABI 是同步阻塞契约）。
