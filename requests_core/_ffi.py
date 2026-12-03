@@ -599,7 +599,9 @@ class Handle:
 
     def _check(self) -> None:
         if not self._handle:
-            raise RciError("client is closed")
+            from ._exceptions import SessionClosed
+
+            raise SessionClosed("the session is closed; create a new Session()")
 
     def close(self) -> None:
         if self._handle:
