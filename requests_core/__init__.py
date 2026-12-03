@@ -340,6 +340,12 @@ class Session:
 
     cookies: Any = None
 
+    # Example:
+    #
+    #     with requests_core.Session(profile="chrome150", timeout=10) as session:
+    #         response = session.get("https://tls.peet.ws/api/all")
+    #         print(response.json()["tls"]["ja4"])
+
     _request_timeout: float | None = None
     _request_options: dict[str, Any] = {}
     _retry_statuses: set[int] | None = None
