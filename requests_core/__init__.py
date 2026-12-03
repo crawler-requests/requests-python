@@ -777,7 +777,8 @@ class Session:
                 response = self._build_and_send(method, url, headers=headers, body=body,
                                                 json=json, data=data, files=files,
                                                 cookies=cookies, auth=auth,
-                                                allow_redirects=allow_redirects)
+                                                allow_redirects=allow_redirects,
+                                                max_redirects=max_redirects)
             except RequestException as error:
                 # A transport error is what a retry is for; a ValueError (bad
                 # arguments) must still propagate immediately.
@@ -903,7 +904,7 @@ class Session:
         return headers, body, multipart
 
     def _build_and_send(self, method: str, url: str, *, headers, body, json, data, files,
-                        cookies, auth, allow_redirects) -> Response:
+                        cookies, auth, allow_redirects, max_redirects: int | None = None) -> Response:
         headers, body, multipart = self._prepare(headers, body, json, data, files, cookies, auth)
 
         # The follow policy lives on the handle, so a per-request change rebuilds
@@ -925,7 +926,8 @@ class Session:
             # per-request timeout or a per-request redirect policy.
             try:
                 return self._send_with_options(method, url, pairs=pairs, encoded=encoded,
-                                               body=body, allow_redirects=allow_redirects)
+                                               body=body, allow_redirects=allow_redirects,
+                                               max_redirects=max_redirects)
             finally:
                 self._request_options = {}
         raise AssertionError("unreachable: _needs_options is always true")
@@ -952,7 +954,8 @@ class Session:
         """
         return True
 
-    def _send_with_options(self, method: str, url: str, *, pairs, encoded, body, allow_redirects) -> Response:
+    def _send_with_options(self, method: str, url: str, *, pairs, encoded, body, allow_redirects,
+                            max_redirects: int | None = None) -> Response:
         options: dict[str, Any] = {}
         if pairs:
             options["headers"] = pairs
@@ -962,16 +965,21 @@ class Session:
             else:
                 options["body"] = encoded.hex()
                 options["body_hex"] = True
-        # Leave the handle's own policy in place when following: it records
-        # the redirect history `Response.history` reads. A per-request opt-out
-        # overrides it for this one call.
-        if not allow_redirects:
+        # Only name the policy when it deviates from the handle's: the engine
+        # keeps its own logging policy otherwise, which is what
+        # `Response.history` reads. A per-request opt-out always travels.
+        if allow_redirects is False:
             options["allow_redirects"] = False
+        elif allow_redirects is True and not self._open_allow_redirects:
+            options["allow_redirects"] = True
+        if max_redirects is not None:
+            options["max_redirects"] = int(max_redirects)
         if self._request_timeout is not None:
             options["timeout_ms"] = int(self._request_timeout * 1000)
         options.update(self._request_options)
+        before = len(self._handle.activity().get("redirects", []))
         reply = self._handle.request_with_options(method, url, options)
-        return self._finish(reply, self._handle)
+        return self._finish(reply, self._handle, redirects_from=before)
 
     def _send_binary_with_headers(self, method: str, url: str, pairs: list[list[str]],
                                   body: bytes) -> Response:
@@ -1165,11 +1173,12 @@ class Session:
         """Cookie changes and redirect history recorded by this handle."""
         return self._handle.activity()
 
-    def _finish(self, reply: dict[str, Any], handle: Handle) -> Response:
+    def _finish(self, reply: dict[str, Any], handle: Handle, redirects_from: int = 0) -> Response:
         response = Response(reply)
         activity = handle.activity()
         response.cookies = _cookies_view(_parse_cookie_changes(activity.get("cookies", [])))
-        response.redirects = list(activity.get("redirects", []))
+        # The handle accumulates its whole life; only this request's hops count.
+        response.redirects = list(activity.get("redirects", []))[redirects_from:]
         response.history = _redirect_history(response.redirects)
         if response.history:
             # curl_cffi's `redirect_url` is the final URL the chain landed on.
