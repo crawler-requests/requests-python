@@ -342,6 +342,21 @@ def _redirect_history(lines: list[str]) -> list[dict[str, Any]]:
     return entries
 
 
+class _NotSet:
+    """curl_cffi's ``NOT_SET``: distinct from ``None``, so "unset" is testable."""
+
+    __slots__ = ()
+
+    def __repr__(self) -> str:
+        return "NOT_SET"
+
+    def __bool__(self) -> bool:
+        return False
+
+
+NOT_SET = _NotSet()
+
+
 class _StreamContext:
     """What :meth:`Session.stream` returns.
 
@@ -587,9 +602,9 @@ class Session:
                 params: Mapping[str, Any] | None = None, cookies: Any = None,
                 auth: Any = None, allow_redirects: bool | None = None,
                 retry: int | None = None, raise_for_status: bool | None = None,
-                timeout: Any = None,
-                stream: bool = False, max_filesize: Any = None,
-                referer: str | None = None, accept_encoding: str | None = None,
+                timeout: Any = NOT_SET,
+                stream: bool | None = None, max_filesize: Any = None,
+                referer: str | None = None, accept_encoding: str | None = "gzip, deflate, br",
                 default_encoding: Any = "utf-8", discard_cookies: bool = False,
                 content_callback: Any = None, max_redirects: int | None = None,
                 http_version: str | None = None, proxies: Any = None,
@@ -614,8 +629,11 @@ class Session:
         if cookies is None:
             jar = self.cookies.merge(None)
             cookies = jar or None
-        if timeout is None:
+        if timeout is NOT_SET or (isinstance(timeout, _NotSet)):
             timeout = self.timeout
+        elif timeout is None:
+            # An explicit None means "no timeout": the engine's default stands.
+            timeout = None
         if verify is None:
             verify = self.verify
         if proxy is None and proxies is None and self.proxies:
@@ -967,7 +985,17 @@ class Session:
         if referer is not None:
             headers["referer"] = referer
         if accept_encoding is not None:
-            headers["accept-encoding"] = accept_encoding
+            # curl_cffi's default value; the preset's own header is only
+            # replaced when the caller names something else.
+            if accept_encoding != "gzip, deflate, br":
+                headers["accept-encoding"] = accept_encoding
+        else:
+            # The ABI merges headers over the preset, so a preset
+            # Accept-Encoding cannot be dropped per request; say so.
+            warnings.warn(
+                "accept_encoding=None cannot drop the preset's Accept-Encoding: "
+                "the engine merges headers and the ABI has no per-header removal",
+                stacklevel=2)
         if discard_cookies:
             headers = {name: value for name, value in headers.items()
                        if name.lower() != "cookie"}

@@ -331,3 +331,22 @@ def test_signature_parameter_names_match_for_helpers():
                 if missing and member not in ("get", "pop", "clear", "update", "get_dict"):
                     problems.append(f"{theirs.__name__}.{member}: {sorted(missing)}")
     assert problems == [], problems
+
+
+def test_parameter_defaults_match_curl_cffi():
+    """Not just the names: the documented defaults too."""
+    import inspect as _inspect
+
+    theirs = _inspect.signature(curl.Session.request).parameters
+    ours = _inspect.signature(rc.Session.request).parameters
+    problems = []
+    for name, param in theirs.items():
+        if name in ("self", "method", "url") or param.default is _inspect._empty:
+            continue
+        if name not in ours:
+            problems.append(f"{name}: missing")
+            continue
+        mine = ours[name].default
+        if repr(param.default) != repr(mine):
+            problems.append(f"{name}: curl_cffi {param.default!r} != ours {mine!r}")
+    assert problems == [], problems
