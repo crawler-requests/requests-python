@@ -150,6 +150,21 @@ timeout=(connect, read)"），CLI 会在错误后面打印它。证书失败与�
 "client error (Connect)"，这里用一次同 URL 的 verify=False 重试区分，因此自签证书
 抛出的是 `SSLError`（code 60）。
 
+## 顺手的几个小功能
+
+```python
+with requests_core.Session() as s:
+    s.download("https://example.com/logo.png", "logo.png")   # 取回并落盘
+    r = s.get("https://tls.peet.ws/api/all")
+    print(r.info())          # 状态/耗时/对端/字节数，一个 dict
+    r.show()                 # 打印状态行与 body，返回自身
+    r.save("body.json")      # 只落盘
+```
+
+`params` 支持重复键（`[("a", 1), ("a", 2)]` → `a=1&a=2`），`Session.cookies`
+可以放进新的 Session 复用；`set_default_profile("firefox155")` 把模块级动词的默认
+profile 换掉。
+
 ## 原生库是怎么加载的
 
 各操作系统自己的动态链接器，经标准库调用——不是子进程，也不是外部 CLI：

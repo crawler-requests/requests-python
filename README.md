@@ -169,6 +169,21 @@ error. A certificate failure is told apart from a refused socket by a single
 verify-off retry on the same URL, so a self-signed host raises `SSLError` with
 code 60.
 
+## Handy helpers
+
+```python
+with requests_core.Session() as s:
+    s.download("https://example.com/logo.png", "logo.png")   # fetch and save
+    r = s.get("https://tls.peet.ws/api/all")
+    print(r.info())          # status, timing, peer, sizes as one dict
+    r.show()                 # print the status line and body, return self
+    r.save("body.json")      # write the body only
+```
+
+`params` keeps repeated keys (`[("a", 1), ("a", 2)]` → `a=1&a=2`), cookies from
+a response can seed a new `Session`, and `set_default_profile("firefox155")`
+switches what the module-level verbs start from.
+
 ## How the native library is loaded
 
 Each OS's own dynamic linker, through the standard library — not a subprocess
