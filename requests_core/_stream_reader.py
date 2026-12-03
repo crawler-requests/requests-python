@@ -39,7 +39,8 @@ class ResponseStream:
     """One in-flight ``stream=True`` transfer."""
 
     def __init__(self, session: Any, method: str, url: str, headers: list[list[str]],
-                 body: bytes | None, default_encoding: Any) -> None:
+                 body: bytes | None, default_encoding: Any,
+                 verify_limit: int | None = None) -> None:
         self._session = session
         self._method = method
         self._url = url
@@ -57,7 +58,7 @@ class ResponseStream:
         # Bytes carried across a `chunk_size` cut.
         self._pending = b""
         # A response-size cap (`max_filesize`), enforced as the body arrives.
-        self.verify_limit: int | None = None
+        self.verify_limit: int | None = verify_limit
         self._received = 0
 
     # -- lifecycle ---------------------------------------------------------

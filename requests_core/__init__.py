@@ -923,9 +923,13 @@ class Session:
                                                 raise_for_status=raise_for_status,
                                                 allow_redirects=allow_redirects)
         if stream:
+            # The cap is a request argument, falling back to the session's own
+            # (`Session(max_filesize=...)`); it must reach the reader before the
+            # transfer starts, so it is resolved here.
+            stream_limit = _response_limit(max_filesize) or self.max_filesize
             return self._stream_request(method, url, headers=headers, body=body,
                                         json=json, data=data, files=files, cookies=cookies, auth=auth,
-                                        max_filesize=_response_limit(max_filesize),
+                                        max_filesize=stream_limit,
                                         content_callback=content_callback, default_encoding=default_encoding)
         if max_filesize == 0 or max_filesize == "0":
             max_filesize = None
@@ -1246,7 +1250,8 @@ class Session:
         # The transfer runs on its own thread, so the caller gets the head now
         # and the body as it arrives (`Response.iter_content` reads that queue).
         reader = ResponseStream(self, method, url, pairs, encoded_body,
-                                default_encoding if default_encoding is not None else "utf-8")
+                                default_encoding if default_encoding is not None else "utf-8",
+                                verify_limit=max_filesize)
         self._request_options = {}
         head = reader.start()
         response = self._response_of(head)
@@ -1256,9 +1261,6 @@ class Session:
         activity = self._handle.activity()
         response.cookies = _response_cookies(activity.get("cookies", []), self._handle)
         response.redirects = list(activity.get("redirects", []))
-        if max_filesize:
-            # A size cap is enforced while the body arrives, not after.
-            reader.verify_limit = max_filesize
         if content_callback is not None:
             # curl_cffi's callback consumes the body as it is read.
             content_callback(response.content)
@@ -2322,7 +2324,26 @@ class AsyncSession:
     def loop(self) -> Any:
         return self._loop
 
-    async def request(self, method: str, url: str, **kwargs: Any) -> Response:
+    async def request(self, method: str, url: str, *, headers: Any = None,
+                      body: Any = None, json: Any = None, data: Any = None,
+                      files: Any = None, params: Any = None, cookies: Any = None,
+                      auth: Any = None, allow_redirects: Any = None,
+                      retry: Any = None, raise_for_status: Any = None,
+                      timeout: Any = NOT_SET, stream: Any = None,
+                      max_filesize: Any = None, referer: Any = None,
+                      accept_encoding: Any = "gzip, deflate, br",
+                      default_encoding: Any = "utf-8", discard_cookies: bool = False,
+                      content_callback: Any = None, max_redirects: Any = None,
+                      http_version: Any = None, proxies: Any = None,
+                      proxy: Any = None, proxy_auth: Any = None, verify: Any = None,
+                      impersonate: Any = None, interface: Any = None, cert: Any = None,
+                      ja3: Any = None, default_headers: Any = None, akamai: Any = None,
+                      perk: Any = None, multipart: Any = None, quote: Any = "",
+                      max_recv_speed: Any = 0, http3: Any = None, retries: Any = None,
+                      extra_fp: Any = None, base_url: Any = None,
+                      default_encoding_errors: Any = "replace", dns: Any = None,
+                      doh_url: Any = None, cache: Any = None,
+                      curl_infos: Any = None, debug: Any = None) -> Response:
         """The request runs on the engine's own thread (ABI 5).
 
         ``rci_request_start`` hands the work to a worker and the job is polled
@@ -2332,6 +2353,33 @@ class AsyncSession:
         """
         import asyncio
 
+        _explicit = {
+            "headers": headers, "body": body, "json": json, "data": data, "files": files,
+            "params": params, "cookies": cookies, "auth": auth,
+            "allow_redirects": allow_redirects, "retry": retry,
+            "raise_for_status": raise_for_status, "timeout": timeout, "stream": stream,
+            "max_filesize": max_filesize, "referer": referer,
+            "accept_encoding": accept_encoding, "default_encoding": default_encoding,
+            "discard_cookies": discard_cookies, "content_callback": content_callback,
+            "max_redirects": max_redirects, "http_version": http_version,
+            "proxies": proxies, "proxy": proxy, "proxy_auth": proxy_auth,
+            "verify": verify, "impersonate": impersonate, "interface": interface,
+            "cert": cert, "ja3": ja3, "default_headers": default_headers,
+            "akamai": akamai, "perk": perk, "multipart": multipart, "quote": quote,
+            "max_recv_speed": max_recv_speed, "http3": http3, "retries": retries,
+            "extra_fp": extra_fp, "base_url": base_url,
+            "default_encoding_errors": default_encoding_errors, "dns": dns,
+            "doh_url": doh_url, "cache": cache,
+        }
+        # Only pass what the caller actually named, so the sync session's own
+        # defaults (session timeout, session headers…) still apply.
+        kwargs = {k: v for k, v in _explicit.items()
+                  if v is not None or k in ("accept_encoding", "default_encoding",
+                                            "default_encoding_errors", "discard_cookies", "quote")}
+        if timeout is not NOT_SET:
+            kwargs["timeout"] = timeout
+        if stream is True:
+            kwargs["stream"] = True
         loop = asyncio.get_running_loop()
         self._loop = loop
         session = self._session

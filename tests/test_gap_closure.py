@@ -735,3 +735,28 @@ def test_a_session_http_version_takes_effect_after_assignment(server):
     with rc.Session() as session:
         session.http_version = "v1"
         assert session.get(f"{server.base}/index.html").version_text == "HTTP/1.1"
+
+
+def test_async_websocket_constructor_matches_curl_cffi():
+    from requests_core._websockets import AsyncWebSocket
+
+    theirs = inspect.signature(curl.AsyncWebSocket.__init__).parameters
+    ours = inspect.signature(AsyncWebSocket.__init__).parameters
+    assert list(theirs) == list(ours)
+    # curl_cffi's two-argument form and this package's one-argument form both work.
+    theirs_style = AsyncWebSocket(None, object())
+    one_arg = AsyncWebSocket(object())
+    assert theirs_style._socket is not None and one_arg._socket is not None
+
+
+def test_a_session_max_filesize_applies_to_a_stream(server):
+    """The cap is a request argument falling back to the session's own."""
+    with rc.Session(max_filesize="1K") as session:
+        response = session.post(f"{server.base}/echo", stream=True, body=b"z" * (8 * 1024))
+        with pytest.raises(rc.StreamConsumedError, match="max_filesize"):
+            _ = response.content
+    # A larger request-level cap overrides the session's.
+    with rc.Session(max_filesize="1K") as session:
+        response = session.post(f"{server.base}/echo", stream=True,
+                                body=b"z" * (8 * 1024), max_filesize="10K")
+        assert len(response.content) > 0

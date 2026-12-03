@@ -24,6 +24,12 @@
 - [x] `NOT_SET` 哨兵（`requests_core.NOT_SET` 与 `.utils.NOT_SET` 同一个）
 - [x] `BrowserType` 枚举与 `BrowserTypeLiteral` 的全部预设/别名
 - [x] `WebSocket.__init__` 的形参与 curl_cffi 完全相同（首参 `curl`）
+- [x] `AsyncWebSocket.__init__` 的 15 个形参与 curl_cffi 完全相同
+      （`(session, curl, autoclose, debug, recv_queue_size, …, block_on_recv_queue_full)`）；
+      单参 `AsyncWebSocket(socket)` 的本包旧形式仍然可用
+- `Session` 第一个位置参数本包叫 `profile`（curl_cffi 叫 `curl`）：两个包的句柄
+      不通用，`Session(curl_obj)` 已接受并忽略；`profile=` 是本包文档与示例在用的
+      写法，保留它比改名更有价值
 
 ### 构造器
 
@@ -118,8 +124,11 @@
       （与 curl_cffi 同形），首次读取时收齐剩余 body；中途 `close()` 中止传输
       并让 `content` 抛 `StreamConsumedError`，不会回一段截断的 body；
       `max_filesize` 在超限那一刻中止（由 chunk 回调返回中止码，而不是让
-      异常穿出 ctypes 回调被打印忽略）；会话 `close()` 会先停掉未读完的流，
-      不会在传输线程还活着时释放 handle。
+      异常穿出 ctypes 回调被打印忽略）；上限在**传输线程启动之前**就装进 reader
+      （否则快服务器可能整包收完才轮到判断，本地回环上 30 次里漏 6 次），
+      且请求级为 None 时用 `Session(max_filesize=…)`。会话 `close()` 会先停掉
+      未读完的流，不会在传输线程还活着时释放 handle；`terminate` 标志在
+      每次中止后都清掉，否则下一个请求会报 "terminated"。
 
 ## 层 4：明确不做（附原因）
 

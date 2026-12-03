@@ -88,8 +88,47 @@ class AsyncWebSocket:
     calls.
     """
 
-    def __init__(self, socket: object) -> None:
-        self._socket = socket
+    def __init__(self, session: Any = None, curl: Any = None, *,
+                 autoclose: bool = True, debug: bool = False,
+                 recv_queue_size: int = 32, send_queue_size: int = 16,
+                 max_send_batch_size: int = 32, coalesce_frames: bool = False,
+                 ws_retry: Any = None, recv_time_slice: float = 0.005,
+                 send_time_slice: float = 0.001, max_message_size: int = 4194304,
+                 drain_on_error: bool = False, block_on_recv_queue_full: bool = True) -> None:
+        """curl_cffi's ``AsyncWebSocket(session, curl, ...)``.
+
+        The engine has no async socket: ``curl`` here is the already-open sync
+        socket (this package's :class:`WebSocket`), and every call runs on a
+        worker thread. The queue and timing knobs are accepted and recorded so
+        a caller can inspect them, but there is no queue to size.
+        """
+        # `AsyncWebSocket(socket)` is this package's original one-argument
+        # form; curl_cffi passes `(session, curl)`. A lone argument whose
+        # second is absent is the socket itself.
+        self._socket = curl if curl is not None else session
+        self.session = session if curl is not None else None
+        self.autoclose = autoclose
+        self.debug = debug
+        self.recv_queue_size = recv_queue_size
+        self.send_queue_size = send_queue_size
+        self.max_send_batch_size = max_send_batch_size
+        self.coalesce_frames = coalesce_frames
+        self.ws_retry = ws_retry
+        self.recv_time_slice = recv_time_slice
+        self.send_time_slice = send_time_slice
+        self.max_message_size = max_message_size
+        self.drain_on_error = drain_on_error
+        self.block_on_recv_queue_full = block_on_recv_queue_full
+
+    # Class-level defaults, so `dir(AsyncWebSocket)` carries the same names
+    # curl_cffi's class does before an instance exists.
+    autoclose: bool = True
+    debug: bool = False
+    drain_on_error: bool = False
+    send_queue_size: int = 16
+    recv_queue_size: int = 32
+    ws_retry: object = None
+    session: object = None
 
     async def _off(self, fn, *args) -> Any:
         import asyncio
@@ -152,12 +191,7 @@ class AsyncWebSocket:
     def terminate(self) -> None:
         self._socket.close()
 
-    # Accepted for signature parity; the engine has no queue or debug log.
-    autoclose: bool = True
-    debug: bool = False
-    drain_on_error: bool = False
-    send_queue_size: int = 0
-    ws_retry: object = None
+
 
     @property
     def loop(self):
@@ -168,9 +202,7 @@ class AsyncWebSocket:
         except RuntimeError:
             return None
 
-    @property
-    def session(self):
-        return None
+
 
     async def flush(self, timeout: Any = None) -> None:
         return None
