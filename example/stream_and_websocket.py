@@ -5,7 +5,12 @@
 The stream and verify halves need network access; the WebSocket half needs a
 ws:// echo server (the test suite starts one in-process).
 """
-import requests_core as requests
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+import requests_core as requests  # noqa: E402
 
 # A body read through ABI 3's chunk callback. `stream=True` returns after the
 # body completes, but the bytes were decoded as they arrived rather than after

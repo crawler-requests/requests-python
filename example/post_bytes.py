@@ -1,4 +1,9 @@
-import requests_core as requests
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+import requests_core as requests  # noqa: E402
 
 # A binary body goes through the length-delimited ABI call, so no per-request
 # headers can travel with it; any Content-Type must be set on the Session.
