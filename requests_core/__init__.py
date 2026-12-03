@@ -789,7 +789,7 @@ class Session:
                 response = None
             if attempt < attempts:
                 if self._should_retry(response):
-                    time.sleep(min(2 ** attempt, 10))
+                    time.sleep(_retry_delay(self.retry, attempt))
                     continue
             break
         if response is None:
@@ -1493,6 +1493,22 @@ def _ja3_ciphers(ids: list[int]) -> list[str]:
 
 def _ja3_curves(ids: list[int]) -> list[str]:
     return [_j3_curves[item] for item in ids if item in _j3_curves]
+
+
+def _retry_delay(strategy: "RetryStrategy", attempt: int) -> float:
+    """The wait before the next attempt, honouring delay/jitter/backoff."""
+    if not strategy.count:
+        return min(2 ** attempt, 10)
+    base = strategy.delay
+    if strategy.backoff == "exponential":
+        wait = base * (2 ** attempt)
+    else:
+        wait = base * (attempt + 1)
+    wait = min(wait, 10.0)
+    if strategy.jitter:
+        import random
+        wait += random.uniform(0, strategy.jitter)
+    return wait
 
 
 def _retry_strategy(value: Any) -> Any:

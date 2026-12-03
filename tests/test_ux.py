@@ -372,3 +372,21 @@ def test_session_proxies_chooses_by_scheme(server):
     with rc.Session(proxies={"http": "http://127.0.0.1:9"}) as session:
         with pytest.raises(rc.ProxyError):
             session.get(f"{server.base}/index.html", timeout=3)
+
+
+def test_retry_strategy_drives_the_delay(server):
+    import time
+    start = time.monotonic()
+    with rc.Session(retry=rc.RetryStrategy(count=2, delay=0.1)) as session:
+        assert session.get(f"{server.base}/status/500").status_code == 500
+    # two waits of 0.1 s and 0.2 s
+    assert time.monotonic() - start >= 0.25
+
+
+def test_retry_strategy_exponential(server):
+    import time
+    start = time.monotonic()
+    with rc.Session(retry=rc.RetryStrategy(count=2, delay=0.1, backoff="exponential")) as session:
+        session.get(f"{server.base}/status/500")
+    # 0.1 then 0.2 s
+    assert time.monotonic() - start >= 0.25
