@@ -161,6 +161,10 @@ with requests_core.Session() as s:
     r.save("body.json")      # 只落盘
 ```
 
+`trust_env=True`（默认）会按请求读取 `http_proxy`/`https_proxy`/`all_proxy` 与
+`no_proxy`；`trust_env=False` 完全忽略它们。`verify=` 接受 `True`、`False` 或 CA
+证书包路径（也会读 `REQUESTS_CA_BUNDLE` / `CURL_CA_BUNDLE`）。
+
 `params` 支持重复键（`[("a", 1), ("a", 2)]` → `a=1&a=2`），`Session.cookies`
 可以放进新的 Session 复用；`set_default_profile("firefox155")` 把模块级动词的默认
 profile 换掉。

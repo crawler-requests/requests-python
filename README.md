@@ -180,6 +180,11 @@ with requests_core.Session() as s:
     r.save("body.json")      # write the body only
 ```
 
+`trust_env=True` (the default) honours `http_proxy`/`https_proxy`/`all_proxy`
+and `no_proxy` per request; `trust_env=False` ignores them entirely. `verify=`
+takes `True`, `False`, or a CA bundle path (also read from
+`REQUESTS_CA_BUNDLE` / `CURL_CA_BUNDLE`).
+
 `params` keeps repeated keys (`[("a", 1), ("a", 2)]` → `a=1&a=2`), cookies from
 a response can seed a new `Session`, and `set_default_profile("firefox155")`
 switches what the module-level verbs start from.
