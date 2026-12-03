@@ -104,8 +104,11 @@ certificate for mTLS, curl's `CURLOPT_SSLCERT`/`CURLOPT_SSLKEY`.
   headers, because it goes through the same emulated client.
 - `session.stream(method, url, ...)` is a context manager (`with ... as r:`),
   exactly curl_cffi's shape; `AsyncSession.stream` is its async twin.
-- `stream=True` reads the body through the engine's chunk callback, so large
-  responses are consumed incrementally instead of as one JSON document.
+- `stream=True` reads the body live: the transfer runs on its own thread, the
+  response head is ready immediately and `iter_content(n)` yields pieces as
+  they arrive (a partial read can be closed, and `max_filesize` stops the
+  transfer at the cap). `content`/`text` stay plain attributes and collect the
+  rest on first read.
 - `profile` is any name from `requests_core.profiles()`: the 48 presets
   (`chrome150`, `firefox155`, `safari260`, `okhttp5`, `tor145`, …) plus the
   fingerprint-library records (`chrome160`, `go1.23`, …). Default `chrome150`.
@@ -234,13 +237,9 @@ Surfaced rather than papered over:
   calls: one takes a length-delimited byte body without headers, the other a
   string body with headers. The wrapper raises `ValueError` instead of
   dropping one side; set a `Content-Type` on the `Session` instead.
-- **Streaming is incremental, not lazy.** `stream=True` decodes the body as it
-  arrives but collects it into the `Response` before returning, so
-  `iter_content` on a live socket is not what this does yet.
-- **`ja3=` and `akamai=` are accepted** (handle-level: the cipher/curve
-  lists and the h2 shape). `extra_fp` has no parameter of its own — register a
-  fingerprint record with `load_fingerprints` instead — and `perk=` raises,
-  because the engine has no PERK parser.
+- **`ja3=` / `akamai=` / `perk=` are handle-level settings** (cipher and
+  curve lists, the h2 SETTINGS shape, the h3 SETTINGS/pseudo-order/QUIC
+  parameters). `extra_fp` tunes individual fields of the same handle.
 
 ## Built case by case from the engine's own contract
 

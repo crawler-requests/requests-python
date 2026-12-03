@@ -612,3 +612,67 @@ def test_a_module_verb_treats_cookies_as_per_request(server):
                              False, "/", False, False, None, True, None, None, {}, False))
     echo = rc.get(f"{server.base}/echo", cookies=jar).json()["headers"]
     assert echo["cookie"] == "local=2"
+
+
+# -- stream=True is a live reader, not a post-hoc slicer --------------------
+
+def test_a_stream_yields_its_first_bytes_before_the_body_ends(server):
+    """The head is ready at once and the body arrives chunk by chunk."""
+    with rc.Session() as session:
+        response = session.get(f"{server.base}/index.html", stream=True)
+        assert response.status_code == 200 and response.headers["content-type"]
+        assert response._stream_reader is not None
+        first = next(response.iter_content(4))
+        assert first == b"hell"
+        rest = b"".join(response.iter_content())
+        assert first + rest == b"hello from requests-core"
+
+
+def test_a_stream_with_a_big_body_does_not_need_it_whole(server):
+    payload = b"x" * (300 * 1024)
+    with rc.Session() as session:
+        response = session.post(f"{server.base}/echo", stream=True, body=payload)
+        seen = 0
+        for piece in response.iter_content(64 * 1024):
+            seen += len(piece)
+            if seen >= 3 * 64 * 1024:
+                break
+        response.close()
+        # Stopping early drops the rest instead of handing back a cut body.
+        with pytest.raises(rc.StreamConsumedError):
+            _ = response.content
+
+
+def test_content_on_a_stream_drains_it_once(server):
+    with rc.Session() as session:
+        response = session.get(f"{server.base}/index.html", stream=True)
+        assert response.content == b"hello from requests-core"
+        # A drained stream is an ordinary buffered response now.
+        assert response._stream_reader is None
+        assert b"".join(response.iter_content()) == b"hello from requests-core"
+
+
+def test_closing_a_session_stops_an_unread_stream(server):
+    """An unread stream owns the handle; close() must stop it before freeing."""
+    session = rc.Session()
+    response = session.get(f"{server.base}/index.html", stream=True)
+    assert response.status_code == 200
+    session.close()  # never touches the body
+
+
+def test_stream_max_filesize_stops_at_the_cap(server):
+    payload = b"y" * (8 * 1024)
+    with rc.Session() as session:
+        response = session.post(f"{server.base}/echo", stream=True, body=payload,
+                                max_filesize="1K")
+        with pytest.raises(rc.StreamConsumedError, match="max_filesize"):
+            _ = response.content
+
+
+def test_stream_is_true_only_for_the_request_that_asked(server):
+    with rc.Session() as session:
+        streamed = session.get(f"{server.base}/index.html", stream=True)
+        assert streamed._stream_reader is not None
+        buffered = session.get(f"{server.base}/index.html")
+        assert buffered._stream_reader is None
+        assert buffered.content == streamed.content

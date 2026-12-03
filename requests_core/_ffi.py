@@ -440,12 +440,13 @@ class Library:
 
     def stream(self, handle: "Handle", method: str, url: str, headers: Sequence[Sequence[str]] | None,
                body: bytes | None, on_head: Callable[[int, str, str, list[list[str]]], None],
-               on_chunk: Callable[[bytes], None]) -> None:
+               on_chunk: Callable[[bytes], bool] | Callable[[bytes], None]) -> None:
         """Write ABI 3's incremental response into two Python callables.
 
         ``on_head`` runs once with status, version, final URL and headers;
         ``on_chunk`` runs per 64 KiB of body. Both run inside the blocking
-        ``rci_request_stream`` call, on this thread.
+        ``rci_request_stream`` call, on this thread. ``on_chunk`` returning
+        True asks the engine to abort the transfer (it reports ``aborted``).
         """
         headers_json = json.dumps(list(headers)) if headers else None
 
@@ -455,8 +456,13 @@ class Library:
                     json.loads((head_headers or b"[]").decode("utf-8")))
 
         def _chunk(_userdata: int, pointer: int, length: int) -> int:
-            if length:
-                on_chunk(ctypes.string_at(pointer, length))
+            if not length:
+                return 0
+            # A Python exception cannot unwind out of a ctypes callback: it
+            # would be printed and ignored, leaving the transfer running. The
+            # callback therefore reports "stop" as a return code.
+            if on_chunk(ctypes.string_at(pointer, length)):
+                return 1
             return 0
 
         head_callback = _HEAD_CALLBACK(_head)

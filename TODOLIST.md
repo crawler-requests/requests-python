@@ -110,11 +110,19 @@
       不再把别的域的 cookie 发出去。
 - [x] `data=` 接受 `BytesIO`（curl_cffi 的同一形状）。
 
+## 已补齐：`stream=True` 现在是活读
+
+- [x] **`iter_content` 边到边迭代**：`stream=True` 把传输放到自己的线程，
+      head 立刻返回，`iter_content(n)` 在 body 到达时按片产出
+      （`requests_core/_stream_reader.py`）。`content` / `text` 仍是普通属性
+      （与 curl_cffi 同形），首次读取时收齐剩余 body；中途 `close()` 中止传输
+      并让 `content` 抛 `StreamConsumedError`，不会回一段截断的 body；
+      `max_filesize` 在超限那一刻中止（由 chunk 回调返回中止码，而不是让
+      异常穿出 ctypes 回调被打印忽略）；会话 `close()` 会先停掉未读完的流，
+      不会在传输线程还活着时释放 handle。
+
 ## 层 4：明确不做（附原因）
 
-- [~] **`iter_content` 边到边迭代**：ABI 3 的 chunk 回调是通的，`stream=True`
-      确实逐块收；但 curl_cffi 的 `Response` 形状要求完整 body，要做到
-      「边到边迭代」得把数据源换成回调队列，会破坏同形 API。
 - [~] `Response.history`：curl_cffi 自己的 `history` 恒为空列表
       （`_parse_response` 里是 `TODO: history urls`）；本包填真实 hop，属于超出对齐。
 - [~] `thread="gevent"/"eventlet"`：接受并 warning（引擎调用本身已阻塞，
@@ -127,6 +135,6 @@
 ## 验证
 
 ```bash
-python3 -m pytest -q          # 341 passed, 78 skipped（联网用例默认跳过）
+python3 -m pytest -q          # 联网用例默认跳过
 python3 scripts/api_audit.py  # ABI 函数 / Python 公开面逐项对照
 ```

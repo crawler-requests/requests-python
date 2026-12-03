@@ -86,10 +86,12 @@ curl 的 `CURLOPT_SSLCERT`/`CURLOPT_SSLKEY`。
 - `Session(verify=False)` 等价于 curl 的 `-k`：不校验证书链和主机名；其余一切（包括
   TLS ClientHello）都不变。
 - `session.websocket(url)` 返回一个 `WebSocket`，有 `send_text` / `send_bytes`、
-  `recv()`（返回 `{"kind","body","body_is_text"}` 帧）和 `close()`。升级请求走同一个
-  模拟客户端，因此携带该 profile 的 ClientHello 与预设的 WebSocket 头。
-- `stream=True` 通过引擎的分块回调读取响应体，大响应是边到边消费，而不是整包一个
-  JSON 文档。
+  `recv()`（返回 curl_cffi 的 `(payload, flags)`）、`recv_str()` / `recv_json()`
+  和 `close()`；原始帧字典仍可通过 `frames()` 取到。升级请求走同一个模拟客户端，
+  因此携带该 profile 的 ClientHello 与预设的 WebSocket 头。
+- `stream=True` 是活读：传输跑在独立线程上，响应头立刻可用，`iter_content(n)`
+  在 body 到达时逐片产出（可中途 close；`max_filesize` 到上限即中止）。
+  `content` / `text` 仍是普通属性，首次读取时收齐剩余 body。
 - `profile` 是 `requests_core.profiles()` 里的任意名字：48 个预设
   （`chrome150`、`firefox155`、`safari260`、`okhttp5`、`tor145` ……）加上指纹库记录
   （`chrome160`、`go1.23` ……）。默认 `chrome150`。`profile_info(name)` 返回
@@ -208,11 +210,8 @@ profile 换掉。
 - **二进制 body 不能配逐请求头。** ABI 有两个请求调用：一个收按长度限定的字节 body
   且不带头，另一个收字符串 body 且带头。封装层会抛 `ValueError`，而不是丢掉其中一边；
   需要 Content-Type 时请设在 `Session` 上。
-- **流式是增量读取，不是惰性迭代。** `stream=True` 会边接收边解码，但在返回前仍把 body
-  收进 `Response`，所以「在活动 socket 上 `iter_content`」目前还不是它的语义。
-- **`ja3=` 与 `akamai=` 已接受**（句柄级：cipher/曲线列表与 h2 形状）。`extra_fp`
-  没有同名参数，请用 `load_fingerprints` 注册记录；`perk=` 会抛错，因为引擎没有
-  PERK 解析器。
+- **`ja3=` / `akamai=` / `perk=` 都是句柄级设置**（cipher 与曲线列表、h2 SETTINGS
+  形状、h3 SETTINGS/伪头顺序/QUIC 传输参数）。`extra_fp` 调整同一句柄的单个字段。
 
 ## 按引擎自己的契约逐项实现
 

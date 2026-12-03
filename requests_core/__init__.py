@@ -46,6 +46,7 @@ from ._exceptions import (CertificateVerifyError, ChunkedEncodingError, ConnectT
 from ._multipart import CurlMime
 from ._ffi import ABI_VERSION, Handle, Library, RciError, default_library, find_library
 from ._response import HTTPStatusError, Response, ResponseError, _cookies_view
+from ._stream_reader import ResponseStream
 
 __all__ = [
     "ABI_VERSION",
@@ -593,6 +594,9 @@ class Session:
         self.default_headers = default_headers
         self.default_encoding = default_encoding
         self.curl_options = dict(curl_options or {})
+        # Transfers still in flight, so `close()` stops them before the handle
+        # goes away (a stream owns the handle until its body is read).
+        self._live_streams: set[Any] = set()
         # curl_cffi's `curl_infos=`: CURLINFO codes to report per response, in
         # `Response.infos`. (This package's own record of the last responses
         # is `response_history`, so the two do not collide.)
@@ -1207,38 +1211,24 @@ class Session:
         pairs = _header_pairs(prepared_headers)
         encoded_body = _encode_body(prepared_body)
 
-        def on_head(status: int, version: str, final_url: str, head_headers: list[list[str]]) -> None:
-            reply = {"status": status, "version": version, "url": final_url,
-                     "headers": head_headers, "body_is_text": True}
-            self._pending_head = reply
-
-        chunks: list[bytes] = []
-
-        def on_chunk(chunk: bytes) -> None:
-            chunks.append(chunk)
-
-        self._pending_head = None
-        try:
-            self._lib.stream(self._handle, method, url, pairs, encoded_body, on_head, on_chunk)
-        finally:
-            self._request_options = {}
-        if self._pending_head is None:
-            raise ResponseError("the stream ended before a response head arrived")
-        joined = b"".join(chunks)
-        response = self._response_of({**self._pending_head, "body": "", "body_is_text": True})
+        # The transfer runs on its own thread, so the caller gets the head now
+        # and the body as it arrives (`Response.iter_content` reads that queue).
+        reader = ResponseStream(self, method, url, pairs, encoded_body,
+                                default_encoding if default_encoding is not None else "utf-8")
+        self._request_options = {}
+        head = reader.start()
+        response = self._response_of(head)
         response.default_encoding = default_encoding
-        response._body_text = joined.decode("utf-8", "replace")
-        response._body_bytes = joined
-        response._body_is_text = True
-        response.content = joined
-        if default_encoding not in (None, "utf-8"):
-            _decode_with(response, default_encoding)
+        response._stream_reader = reader
+        self._live_streams.add(reader)
         activity = self._handle.activity()
         response.cookies = _response_cookies(activity.get("cookies", []), self._handle)
         response.redirects = list(activity.get("redirects", []))
-        _check_filesize(response, max_filesize)
-        _decode_with(response, default_encoding)
+        if max_filesize:
+            # A size cap is enforced while the body arrives, not after.
+            reader.verify_limit = max_filesize
         if content_callback is not None:
+            # curl_cffi's callback consumes the body as it is read.
             content_callback(response.content)
         return response
 
@@ -1419,6 +1409,12 @@ class Session:
         return self._handle.options()
 
     def close(self) -> None:
+        # A live `stream=True` transfer owns the handle until it finishes: stop
+        # it first, or `rci_client_free` would pull the runtime out from under
+        # the transfer thread.
+        for reader in list(getattr(self, "_live_streams", ())):
+            reader.close(abort=True)
+        getattr(self, "_live_streams", set()).clear()
         self._handle.close()
 
     def __enter__(self) -> "Session":

@@ -136,6 +136,10 @@ class Response:
         self.default_encoding: Any = "utf-8"
         self._explicit_encoding: str | None = None
         self.raw = b""
+        # A live body source for `stream=True`: chunks arrive as the engine
+        # reads them, and `iter_content` yields them without waiting for the
+        # whole body. `content` drains it, so both shapes still agree.
+        self._stream_reader: Any = None
         # curl_cffi keeps `elapsed` as a plain timedelta attribute, and
         # `request_size`/`response_size` are set from curl's infos.
         self.elapsed: _timedelta = _timedelta(milliseconds=self.elapsed_ms or 0)
@@ -146,6 +150,51 @@ class Response:
         self.response_size = self.download_size + self.header_size
 
     # -- requests/curl_cffi-compatible surface ------------------------------
+    def __getattribute__(self, name: str) -> Any:
+        """``content`` on a live ``stream=True`` response drains the transfer.
+
+        curl_cffi keeps ``content`` a plain attribute (its buffered path
+        assigns it, and ``_parse_response`` does the same), so this class does
+        too. A live transfer cannot fill it eagerly without buffering the whole
+        body, so the attribute read is the one place that collects it; after
+        that the normal attribute is in place and later reads are plain.
+        """
+        if name == "content":
+            reader = object.__getattribute__(self, "__dict__").get("_stream_reader")
+            if reader is not None:
+                object.__getattribute__(self, "read_body")()
+        return object.__getattribute__(self, name)
+
+    def read_body(self) -> bytes:
+        """The whole body, draining a live ``stream=True`` transfer first.
+
+        curl_cffi keeps ``content`` a plain attribute (its buffered path
+        assigns it), so this package does too; a live transfer is collected
+        here instead, and :attr:`content` is filled from the result.
+        """
+        if self._stream_reader is None:
+            return self.content
+        from ._exceptions import StreamConsumedError
+
+        reader = self._stream_reader
+        try:
+            reader.drain_into(self)
+            # A completed transfer is no longer a reader: `content` and
+            # `iter_content` now work off the buffered body like any response.
+            self._stream_reader = None
+        except Exception as error:  # noqa: BLE001 - map the reader's own types
+            from ._stream_reader import _BodyTooLarge, _StreamDropped
+
+            if isinstance(error, _BodyTooLarge):
+                raise StreamConsumedError(
+                    f"response body exceeds the {error.args[0]}-byte max_filesize "
+                    "(max_filesize)") from None
+            if isinstance(error, _StreamDropped):
+                raise StreamConsumedError(
+                    "streaming response was closed before the body was read") from None
+            raise
+        return self.content
+
     def pop_text(self) -> None:
         """Drop the cached text so a re-decoded body is read fresh."""
         self.__dict__.pop("_text", None)
@@ -233,7 +282,9 @@ class Response:
             # A text body decoded at the engine boundary is already the text;
             # curling it back through the resolved encoding would defeat a
             # callable `default_encoding` that returns the decoded text.
-            if self._body_is_text and self._body_text:
+            if self._stream_reader is not None:
+                self._text = self.read_body().decode(self.encoding, errors="replace")
+            elif self._body_is_text and self._body_text:
                 self._text = self._body_text
             elif not self.content:
                 self._text = ""
@@ -252,14 +303,17 @@ class Response:
     def iter_content(self, chunk_size: int | None = 65536, decode_unicode: bool = False) -> Iterator[Any]:
         """The body in ``chunk_size`` slices.
 
-        The engine has already delivered the whole body (``stream=True`` reads
-        it incrementally but the ``Response`` is complete when it returns), so
-        this is a slicing iterator over the decoded bytes, not a live socket
-        reader. ``decode_unicode=True`` yields text chunks instead.
+        On a ``stream=True`` response this is a live reader: chunks are cut to
+        ``chunk_size`` as the engine delivers them, so the first bytes are
+        usable before the whole body has arrived (curl_cffi's queue does the
+        same). A buffered response is sliced after the fact.
         """
         if chunk_size is None or chunk_size <= 0:
             chunk_size = 65536
-        body = self.content
+        if self._stream_reader is not None:
+            yield from self._stream_reader.chunks(chunk_size, decode_unicode, self.encoding)
+            return
+        body = self.read_body()
         for start in range(0, len(body), chunk_size):
             piece = body[start:start + chunk_size]
             yield piece.decode(self.encoding or "utf-8", "replace") if decode_unicode else piece
@@ -302,7 +356,16 @@ class Response:
             raise HTTPStatusError(f"HTTP Error {self.status_code}: {self.reason}", response=self)
 
     def close(self) -> None:
-        """Close the streaming connection; a no-op for a buffered response."""
+        """Close the streaming connection, dropping any unread body.
+
+        A buffered response is a no-op; a live ``stream=True`` response stops
+        the reader so a partial ``iter_content`` does not leak a thread.
+        """
+        if self._stream_reader is not None:
+            # `abort=True` marks the unread body as dropped. The reader stays
+            # attached, so a later `content` reports that instead of returning
+            # the (empty) buffer the head left behind.
+            self._stream_reader.close(abort=True)
 
     async def aclose(self) -> None:
         """Async counterpart of :meth:`close`; a no-op for a buffered response."""
