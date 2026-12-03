@@ -29,7 +29,23 @@ def encode_form(data: Mapping[str, Any]) -> str:
     return urlencode(pairs)
 
 
-def encode_multipart(fields: Any, boundary_kind: str = "webkit") -> tuple[bytes, str]:
+# libcurl's own multipart boundary: 24 dashes plus 22 random characters, which
+# is what `curl -F` (and therefore curl_cffi's `multipart=`) puts on the wire.
+# Measured from a real exchange: the first body line is `--` + 46 characters
+# (26 of them dashes), so the boundary itself is 24 dashes + 22 characters.
+_CURL_BOUNDARY_DASHES = "-" * 24
+_CURL_BOUNDARY_ALPHABET = ("abcdefghijklmnopqrstuvwxyz"
+                           "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789")
+
+
+def curl_style_boundary() -> str:
+    """libcurl's multipart boundary, for ``CurlMime`` parts."""
+    body = "".join(secrets.choice(_CURL_BOUNDARY_ALPHABET) for _ in range(22))
+    return _CURL_BOUNDARY_DASHES + body
+
+
+def encode_multipart(fields: Any, boundary_kind: str = "webkit",
+                     boundary: str | None = None) -> tuple[bytes, str]:
     """Return (body bytes, boundary) for ``multipart/form-data``.
 
     `fields` accepts a dict, or an iterable of (name, value) pairs where a
@@ -37,7 +53,8 @@ def encode_multipart(fields: Any, boundary_kind: str = "webkit") -> tuple[bytes,
     tuple, which becomes a file part. The boundary shape follows the profile's
     browser so the request is not the only thing that stands out.
     """
-    boundary = _BOUNDARY_PREFIX.get(boundary_kind, _BOUNDARY_PREFIX["webkit"]) + secrets.token_hex(16)
+    if boundary is None:
+        boundary = _BOUNDARY_PREFIX.get(boundary_kind, _BOUNDARY_PREFIX["webkit"]) + secrets.token_hex(16)
     if isinstance(fields, Mapping):
         pairs = list(fields.items())
     else:

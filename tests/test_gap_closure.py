@@ -778,3 +778,42 @@ def test_a_session_max_filesize_applies_to_a_stream(server):
         response = session.post(f"{server.base}/echo", stream=True,
                                 body=b"z" * (8 * 1024), max_filesize="10K")
         assert len(response.content) > 0
+
+
+def test_curl_mime_multipart_uses_libcurl_s_boundary(server):
+    """curl_cffi's `multipart=` is libcurl's object; its boundary is libcurl's."""
+    import re
+
+    form = rc.CurlMime()
+    form.addpart("field", data=b"value")
+    body = rc.post(f"{server.base}/echo", multipart=form).json()["body"]
+    first = body.split("\r\n", 1)[0]
+    # `--` + 24 dashes + 22 random characters (measured from curl_cffi).
+    assert len(first) == 48 and first.startswith("-" * 26), first
+    assert len(first) - len(first.lstrip("-")) == 26
+    assert not re.search(r"webkitformboundary|geckoformboundary", body)
+
+
+def test_a_files_form_keeps_the_browser_boundary(server):
+    """`files=` is this package's own extension; it keeps the preset's shape."""
+    body = rc.post(f"{server.base}/echo",
+                   files={"f": ("a.txt", b"hi", "text/plain")}).json()["body"]
+    assert "webkitformboundary" in body
+
+
+@pytest.mark.parametrize("data,expected", [
+    ({"a": "1"}, "application/x-www-form-urlencoded"),
+    ("raw", "application/octet-stream"),
+    (b"raw", "application/octet-stream"),
+])
+def test_data_shapes_keep_curl_s_content_type(server, data, expected):
+    echo = rc.post(f"{server.base}/echo", data=data).json()
+    assert echo["headers"]["content-type"] == expected
+
+
+def test_data_bytesio_is_read_and_keeps_curl_s_form_type(server):
+    import io
+
+    echo = rc.post(f"{server.base}/echo", data=io.BytesIO(b"raw")).json()
+    assert echo["body"] == "raw"
+    assert echo["headers"]["content-type"] == "application/x-www-form-urlencoded"

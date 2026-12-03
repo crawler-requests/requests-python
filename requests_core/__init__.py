@@ -33,7 +33,8 @@ from . import _exceptions as exceptions
 from . import _exceptions as errors
 from . import _cookies
 from ._cookies import Cookies
-from ._encode import encode_basic_auth, encode_cookie_header, encode_form, encode_multipart
+from ._encode import (curl_style_boundary, encode_basic_auth, encode_cookie_header,
+                      encode_form, encode_multipart)
 from ._fingerprints import ExtraFingerprints, RetryStrategy
 from ._structures import Headers
 from ._exceptions import (CertificateVerifyError, ChunkedEncodingError, ConnectTimeout,
@@ -824,7 +825,15 @@ class Session:
                 raise ValueError(
                     "multipart= cannot be combined with files=, data= or json=; "
                     "use one body source")
-            files = multipart.as_files() if isinstance(multipart, CurlMime) else multipart
+            if isinstance(multipart, CurlMime):
+                # curl_cffi's `multipart=` is libcurl's multipart object, so its
+                # boundary is libcurl's ("-" * 24 + 26 random chars), not a
+                # browser-shaped one; the parts themselves are the same.
+                files = multipart.as_files()
+                self._curl_multipart = True
+            else:
+                files = multipart
+                self._curl_multipart = False
         if quote is not False and quote:
             url = quote_path_and_params(url, str(quote))
         if retries is not None:
@@ -1051,7 +1060,8 @@ class Session:
         finally:
             temp.close()
 
-    def _prepare(self, headers, body, json, data, files, cookies, auth) -> tuple[dict[str, Any], Any, bool]:
+    def _prepare(self, headers, body, json, data, files, cookies, auth,
+                 curl_multipart: bool = False) -> tuple[dict[str, Any], Any, bool]:
         """Assemble the per-request headers and body shared by every send path.
 
         Returns (headers, body, multipart). Everything here is Python-side
@@ -1069,7 +1079,10 @@ class Session:
             if json is not None or data is not None:
                 raise ValueError(
                 "files= cannot be combined with json= or data=; choose one body source")
-            payload, boundary = encode_multipart(files, _boundary_kind(self.profile))
+            if curl_multipart:
+                payload, boundary = encode_multipart(files, boundary=curl_style_boundary())
+            else:
+                payload, boundary = encode_multipart(files, _boundary_kind(self.profile))
             body = payload
             headers["content-type"] = f"multipart/form-data; boundary={boundary}"
             multipart = True
@@ -1088,14 +1101,25 @@ class Session:
             if isinstance(data, Mapping) or _is_pairs(data):
                 body = encode_form(data)
                 headers.setdefault("content-type", "application/x-www-form-urlencoded")
+            elif isinstance(data, io.IOBase):
+                # curl_cffi sends a BytesIO with curl's form content type: its
+                # `data` branch sets POSTFIELDS, and libcurl keeps whatever
+                # Content-Type the caller left.
+                body = data.read()
+                headers.setdefault("content-type", "application/x-www-form-urlencoded")
             else:
                 body = data
+                # libcurl's default for POSTFIELDS, which is what curl_cffi's
+                # `data=str|bytes` ends up sending.
+                headers.setdefault("content-type", "application/octet-stream")
         return headers, body, multipart
 
     def _build_and_send(self, method: str, url: str, *, headers, body, json, data, files,
                         cookies, auth, allow_redirects, max_redirects: int | None = None,
                         job: list[Any] | None = None) -> Response:
-        headers, body, multipart = self._prepare(headers, body, json, data, files, cookies, auth)
+        headers, body, multipart = self._prepare(
+            headers, body, json, data, files, cookies, auth,
+            curl_multipart=getattr(self, "_curl_multipart", False))
 
         # The follow policy lives on the handle, so a per-request change rebuilds
         # it. Redirect history recorded on the old handle is not carried over.
@@ -1249,7 +1273,9 @@ class Session:
         Session's cookie jar and redirect history still apply through the same
         handle.
         """
-        prepared_headers, prepared_body, _multipart = self._prepare(headers, body, json, data, files, cookies, auth)
+        prepared_headers, prepared_body, _multipart = self._prepare(
+            headers, body, json, data, files, cookies, auth,
+            curl_multipart=getattr(self, "_curl_multipart", False))
         pairs = _header_pairs(prepared_headers)
         encoded_body = _encode_body(prepared_body)
 
