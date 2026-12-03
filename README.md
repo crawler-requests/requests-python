@@ -140,7 +140,7 @@ python -m requests_core --profile-info firefox155
 python -m requests_core -k --timeout 5 https://self-signed.badssl.com/
 ```
 
-`curl-core` is installed as a console script too. A failed request exits 1 with
+`requests-core` is installed as a console script too. A failed request exits 1 with
 the typed error on stderr; `-v` prints the HTTP version, timing, peer address
 and body/header sizes.
 
