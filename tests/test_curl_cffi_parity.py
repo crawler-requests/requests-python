@@ -286,3 +286,10 @@ def test_terminate_is_idempotent(server):
         session.terminate()
         session.reset_terminate()
         assert session.get(f"{server.base}/index.html").status_code == 200
+
+
+def test_async_websocket_names_match():
+    from requests_core._websockets import AsyncWebSocket
+    theirs = {n for n in dir(curl.AsyncWebSocket) if not n.startswith("_")}
+    ours = {n for n in dir(AsyncWebSocket) if not n.startswith("_")}
+    assert theirs - ours == set(), sorted(theirs - ours)
