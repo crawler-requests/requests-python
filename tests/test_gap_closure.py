@@ -828,3 +828,22 @@ def test_a_none_header_value_removes_the_preset_header(server):
     echo = rc.get(f"{server.base}/echo", impersonate="chrome146",
                   headers={"accept": "text/x"}).json()["headers"]
     assert echo["accept"] == "text/x"
+
+
+def test_iter_lines_then_content_does_not_hang(server):
+    """`iter_lines` drains the transfer; a later `content` must not block."""
+    with rc.Session() as session:
+        response = session.get(f"{server.base}/multi-line", stream=True)
+        assert list(response.iter_lines()) == [b"first", b"second"]
+        # The body was already handed out; `content` shows it, not an empty
+        # buffer, and returns at once (no queue wait).
+        assert response.content == b"first\nsecond\n"
+        assert response._stream_reader is None
+
+
+def test_a_partial_iter_then_content_collects_the_rest(server):
+    with rc.Session() as session:
+        response = session.get(f"{server.base}/index.html", stream=True)
+        first = b"".join(response.iter_content(4))
+        assert first == b"hello from requests-core"
+        assert response.content == first

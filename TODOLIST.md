@@ -163,6 +163,17 @@
       唯一的引擎限制：不支持 `Connection: Upgrade` 式的 h2c 协商（curl_cffi 在
       明文 http 上会发 `Upgrade: h2c`），引擎只有 h2c prior-knowledge。
 
+## 超集（比 curl_cffi 宽，不追求逐字一致）
+
+- `iter_content` / `iter_lines` 在**非流式**响应上也工作（对已收齐的 body 切片）；
+  curl_cffi 在非流式响应上直接 `assert self.queue` 抛 AssertionError。
+  `decode_unicode=True` 我们也支持；curl_cffi 抛 NotImplementedError。
+  这两处是本包多给的功能，不会让 curl_cffi 的代码出问题（它们本来就会崩）。
+- `raise_for_status` 抛 `HTTPStatusError`（`HTTPError` 的子类，消息相同）；
+  `except curl_cffi.HTTPError` 能接住。
+- 同时导出 `multipart=CurlMime` 与 `files=`（curl_cffi 的 `files=` 直接
+  NotImplementedError）。
+
 ## 产品定位差异（不是缺陷，显式记录）
 
 - `impersonate` 的默认值：curl_cffi 默认 `None`（用 libcurl 自己的 ClientHello 和

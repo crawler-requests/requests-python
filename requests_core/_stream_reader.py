@@ -53,6 +53,12 @@ class ResponseStream:
         self._error: BaseException | None = None
         self._aborted = False
         self._dropped: BaseException | None = None
+        # True once `chunks()` consumed the end-of-body marker: a later read
+        # has nothing pending and must not block on the queue again.
+        self._exhausted = False
+        # Every byte `chunks()` handed out, so a later `content` still shows
+        # the body the caller already consumed (curl_cffi keeps it too).
+        self._yielded = bytearray()
         self._thread: threading.Thread | None = None
         self._closed = False
         # Bytes carried across a `chunk_size` cut.
@@ -107,16 +113,19 @@ class ResponseStream:
             while True:
                 item = self._chunks.get()
                 if item is _END:
+                    self._exhausted = True
                     if isinstance(self._error, _BodyTooLarge):
                         raise self._error
                     if self._error is not None:
                         raise self._error
                     if buffer:
+                        self._yielded += buffer
                         yield buffer.decode(encoding or "utf-8", "replace") if decode_unicode else buffer
                     return
                 buffer += item
                 while len(buffer) >= chunk_size:
                     piece, buffer = buffer[:chunk_size], buffer[chunk_size:]
+                    self._yielded += piece
                     yield piece.decode(encoding or "utf-8", "replace") if decode_unicode else piece
         finally:
             self._pending = buffer
@@ -127,6 +136,17 @@ class ResponseStream:
         if self._dropped is not None:
             # Closed mid-transfer: the unread body is gone by design.
             raise self._dropped
+        if self._exhausted:
+            # `iter_content` already read the body to its end; there is nothing
+            # left in the queue to wait for (an empty `content` here would mean
+            # "never read", which this is not).
+            joined = bytes(self._yielded)
+            response.content = joined
+            response._body_bytes = joined
+            response._body_text = joined.decode("utf-8", "replace")
+            response._body_is_text = True
+            response.pop_text()
+            return
         pending, self._pending = self._pending, b""
         parts: list[bytes] = [pending] if pending else []
         try:
