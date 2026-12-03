@@ -1367,14 +1367,25 @@ def _proxy_with_credentials(proxy: str, user: str, password: str | None = None) 
     return parts._replace(netloc=f"{cred}@{netloc}").geturl()
 
 
-def _with_params(url: str, params: Mapping[str, Any] | None) -> str:
+def _with_params(url: str, params: Any = None) -> str:
+    """Append ``params`` to the URL, keeping repeated keys.
+
+    A mapping merges over the existing query; a sequence of pairs is appended
+    as given, so ``[("a", 1), ("a", 2)]`` becomes ``a=1&a=2``
+    (requests/curl_cffi both keep the repetition).
+    """
     if not params:
         return url
     from urllib.parse import urlencode, urlsplit, urlunsplit, parse_qsl
-    query = dict(parse_qsl(urlsplit(url).query))
-    query.update(params)
+    current = parse_qsl(urlsplit(url).query, keep_blank_values=True)
+    if isinstance(params, Mapping):
+        merged = dict(current)
+        merged.update(params)
+        query = urlencode(merged, doseq=True)
+    else:
+        query = urlencode([*current, *params], doseq=True)
     parts = urlsplit(url)
-    return urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(query), parts.fragment))
+    return urlunsplit((parts.scheme, parts.netloc, parts.path, query, parts.fragment))
 
 
 _cookie_fields = ("Name", "Value", "Domain", "Path", "Secure", "Expires", "HttpOnly")

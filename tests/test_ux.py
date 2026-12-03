@@ -140,3 +140,40 @@ def test_cli_failure_exit_code():
     result = _cli("http://127.0.0.1:9/")
     assert result.returncode == 1
     assert "error:" in result.stderr
+
+
+# -- ergonomics -------------------------------------------------------------
+
+def test_params_keep_repeated_keys(server):
+    r = rc.get(f"{server.base}/echo", params=[("a", 1), ("a", 2)])
+    assert r.url.endswith("?a=1&a=2")
+
+
+def test_params_mapping_doseq(server):
+    r = rc.get(f"{server.base}/echo", params={"b": [1, 2]})
+    assert "b=1&b=2" in r.url
+
+
+def test_response_context_manager_closes(server):
+    with rc.get(f"{server.base}/index.html") as r:
+        assert r.status_code == 200
+
+
+def test_session_as_context_manager_and_reuse(server):
+    with rc.Session() as session:
+        for _ in range(3):
+            assert session.get(f"{server.base}/index.html").status_code == 200
+
+
+def test_default_profile_switches_the_module_verbs(server):
+    rc.set_default_profile("firefox155")
+    try:
+        assert rc.Session().profile == "firefox155"
+        assert rc.get(f"{server.base}/index.html").status_code == 200
+    finally:
+        rc.set_default_profile("chrome150")
+
+
+def test_set_default_profile_unknown_is_rejected():
+    with pytest.raises(rc.ImpersonateError):
+        rc.set_default_profile("definitely-not-a-profile")
