@@ -682,7 +682,11 @@ class Session:
                 f"{url!r} has no scheme; pass {('https://' + url)!r} or set base_url=")
         if params:
             url = _with_params(url, params)
-        attempts = self.retry.count if retry is None else _retry_strategy(retry).count
+        retry_policy = self.retry if retry is None else _retry_strategy(retry)
+        if isinstance(retry_policy, int):
+            # `sess.retry = 3` is the plain-count shorthand curl_cffi allows.
+            retry_policy = _retry_strategy(retry_policy)
+        attempts = retry_policy.count
         headers = self._parity_headers(headers, referer, accept_encoding, discard_cookies)
         if multipart is not None:
             if files is not None or data is not None or json is not None:
@@ -793,7 +797,7 @@ class Session:
                 response = None
             if attempt < attempts:
                 if self._should_retry(response):
-                    time.sleep(_retry_delay(self.retry, attempt))
+                    time.sleep(_retry_delay(retry_policy, attempt))
                     continue
             break
         if response is None:
