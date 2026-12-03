@@ -1245,8 +1245,22 @@ class WebSocket:
     so a `WebSocket` is not thread-safe either.
     """
 
-    def __init__(self, handle: Handle) -> None:
+    def __init__(self, handle: Any = None, *, autoclose: bool = True,
+                 skip_utf8_validation: bool = False, debug: bool = False,
+                 on_open: Any = None, on_close: Any = None, on_data: Any = None,
+                 on_message: Any = None, on_error: Any = None) -> None:
+        """``handle`` is the engine handle (what :meth:`Session.websocket`
+        passes) or a curl-like object; the callbacks are accepted for
+        signature parity and called by :meth:`run_forever`."""
         self._handle = handle
+        self.autoclose = autoclose
+        self.skip_utf8_validation = skip_utf8_validation
+        self.debug = debug
+        self.on_open = on_open
+        self.on_close = on_close
+        self.on_data = on_data
+        self.on_message = on_message
+        self.on_error = on_error
 
     def send(self, payload: Any, flags: Any = None) -> None:
         """Send a frame; ``flags`` carries curl's CURLWS_* bits (ignored here).

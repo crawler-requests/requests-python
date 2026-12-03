@@ -376,3 +376,24 @@ def test_submodules_match_curl_cffi():
     assert Cookies is rc.Cookies and Session is rc.Session
     assert Headers is rc.Headers and Response is rc.Response
     assert RequestException is rc.RequestException
+
+
+def test_helper_constructor_signatures():
+    """Constructors accept the same call shapes curl_cffi's do."""
+    import inspect as _inspect
+
+    # Cookies may be built from a list of pairs.
+    cookies = rc.Cookies([("a", "1"), ("b", "2")])
+    assert cookies.get_dict() == {"a": "1", "b": "2"}
+
+    # Headers takes an encoding argument.
+    headers = rc.Headers({"X": "1"}, encoding="utf-8")
+    assert headers["x"] == "1"
+
+    # WebSocket takes the callback kwargs.
+    theirs = _inspect.signature(curl.WebSocket.__init__).parameters
+    ours = _inspect.signature(rc.WebSocket.__init__).parameters
+    missing = {n for n in theirs if n in ("autoclose", "skip_utf8_validation", "debug",
+                                          "on_open", "on_close", "on_data", "on_message",
+                                          "on_error")} - set(ours)
+    assert missing == set(), sorted(missing)

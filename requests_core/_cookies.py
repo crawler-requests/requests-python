@@ -17,11 +17,13 @@ class Cookies(dict):
     ``Expires=None``.
     """
 
-    def __init__(self, data: Any = None) -> None:
+    def __init__(self, cookies: Any = None) -> None:
+        """``cookies`` may be a dict, a list of (name, value) pairs, another
+        :class:`Cookies`, or a ``http.cookiejar.CookieJar``."""
         super().__init__()
         self._attrs: dict[str, dict[str, Any]] = {}
-        if data is not None:
-            self.update(data)
+        if cookies is not None:
+            self.update(cookies)
 
     # -- mapping mutation, keeping attributes in step ----------------------
     def set(self, name: str, value: str, domain: str = "", path: str = "/", secure: bool = False,

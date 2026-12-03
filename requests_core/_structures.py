@@ -11,9 +11,9 @@ class CaseInsensitiveDict(MutableMapping):
     Keys remember the case of the last write; lookups ignore case.
     """
 
-    def __init__(self, data: Mapping | None = None, **kwargs: Any) -> None:
+    def __init__(self, headers: Mapping | None = None, encoding: str | None = None, **kwargs: Any) -> None:
         self._store: OrderedDict[str, tuple[str, Any]] = OrderedDict()
-        self.update(data or {}, **kwargs)
+        self.update(headers or {}, **kwargs)
 
     def update(self, headers: Any = None, **kwargs: Any) -> None:  # type: ignore[override]
         """Merge ``headers`` (a mapping or pairs) into this store."""
