@@ -46,6 +46,7 @@ from ._response import HTTPStatusError, Response, ResponseError, _cookies_view
 
 __all__ = [
     "ABI_VERSION",
+    "NOT_SET",
     "RciError",
     "RequestException",
     "HTTPError",
@@ -104,6 +105,7 @@ RequestsError = RequestException
 # -- names curl_cffi's module exposes ----------------------------------------
 from ._websockets import (AsyncWebSocket, CurlWsFlag, WebSocketClosed, WebSocketError,  # noqa: E402
                           WebSocketRetryStrategy, WebSocketTimeout, WsCloseCode)
+from . import _typing as utils  # noqa: E402
 from ._typing import (BrowserType, BrowserTypeLiteral, CookieTypes, HeaderTypes,  # noqa: E402
                       HttpMethod, Optional, ProxySpec, Request, RequestParams,
                       SessionRequestParams, ThreadType, TypedDict, Unpack)
@@ -355,6 +357,7 @@ class _NotSet:
 
 
 NOT_SET = _NotSet()
+utils.NOT_SET = NOT_SET
 
 
 class _StreamContext:

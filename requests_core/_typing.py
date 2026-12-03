@@ -21,4 +21,10 @@ BrowserType = BrowserTypeLiteral
 HttpMethod = Literal["GET", "POST", "PUT", "DELETE", "OPTIONS", "HEAD", "TRACE", "PATCH", "QUERY"]
 
 
+def _not_set():
+    """The sentinel's definition lives in the package; re-exported for `utils`."""
+    from . import NOT_SET as sentinel
+    return sentinel
+
+
 TYPE_CHECKING = False

@@ -350,3 +350,10 @@ def test_parameter_defaults_match_curl_cffi():
         if repr(param.default) != repr(mine):
             problems.append(f"{name}: curl_cffi {param.default!r} != ours {mine!r}")
     assert problems == [], problems
+
+
+def test_not_set_matches_curl_cffi_utils():
+    import curl_cffi.requests.utils as their_utils
+    assert repr(rc.NOT_SET) == repr(their_utils.NOT_SET)
+    assert rc.utils.NOT_SET is rc.NOT_SET
+    assert rc.NOT_SET is not None
