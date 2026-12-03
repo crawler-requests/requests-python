@@ -699,7 +699,10 @@ class Session:
             if body is not None or data is not None:
                 raise ValueError(
                     "json= cannot be combined with body= or data=; choose one body source")
-            body = _json.dumps(json)
+            try:
+                body = _json.dumps(json)
+            except (TypeError, ValueError) as error:
+                raise InvalidJSONError(f"json= could not be serialised: {error}") from error
             headers["content-type"] = "application/json"
         elif data is not None:
             if body is not None:

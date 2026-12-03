@@ -305,3 +305,8 @@ def test_relative_path_under_base_url_keeps_params(server):
     with rc.Session(base_url=server.base) as session:
         r = session.get("echo", params={"x": 1})
     assert "x=1" in r.url
+
+
+def test_unserialisable_json_names_the_argument():
+    with pytest.raises(rc.InvalidJSONError, match="json="):
+        rc.get("http://example.com/", json={"a": object()})
