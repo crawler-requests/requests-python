@@ -233,12 +233,22 @@ def _boundary_kind(profile: str) -> str:
     return "firefox" if profile.lower().startswith(("firefox", "tor")) else "webkit"
 
 
+_BAD_HEADER_CHARS = set("\r\n\0")
+
+
 def _header_pairs(headers: Mapping[str, Any] | Iterable[Sequence[str]] | None) -> list[list[str]]:
     if not headers:
         return []
-    if isinstance(headers, Mapping):
-        return [[str(name), str(value)] for name, value in headers.items()]
-    return [[str(name), str(value)] for name, value in headers]
+    items = headers.items() if isinstance(headers, Mapping) else headers
+    pairs = []
+    for name, value in items:
+        text_name, text_value = str(name), str(value)
+        if not text_name or any(char in text_name for char in _BAD_HEADER_CHARS):
+            raise InvalidHeader(f"invalid header name {text_name!r}")
+        if any(char in text_value for char in _BAD_HEADER_CHARS):
+            raise InvalidHeader(f"header {text_name!r} has a newline or NUL in its value")
+        pairs.append([text_name, text_value])
+    return pairs
 
 
 class _CookieJar:
@@ -382,6 +392,8 @@ class Session:
                 options["pkcs12_password"] = password
         elif cert is not None:
             _cert_option(options, cert)
+        if timeout is not None:
+            _check_timeout(timeout)
         if isinstance(timeout, (int, float)) and timeout is not None:
             options["timeout_ms"] = int(timeout * 1000)
         elif timeout is not None:
@@ -461,6 +473,11 @@ class Session:
         method = method.upper()
         if not url:
             raise URLRequired("an empty URL was given")
+        if timeout is not None:
+            _check_timeout(timeout)
+        if auth is not None and not isinstance(auth, (str, tuple, list)):
+            raise TypeError(
+                f"auth must be a (user, password) pair or a user string, not {type(auth).__name__}")
         url = self._full_url(url)
         if self.base_url is None and "://" not in url and not url.startswith(("/", "./", "../")):
             # requests' guard: a bare host would otherwise fail deep in the
@@ -1284,6 +1301,18 @@ def _max_recv_speed_check(limit: Any) -> None:
     """
     if int(limit) < 0:
         raise ValueError("max_recv_speed must be a non-negative byte rate")
+
+
+def _check_timeout(timeout: Any) -> None:
+    """Reject a timeout that cannot mean anything (negative, zero-pair, NaN)."""
+    values = timeout if isinstance(timeout, (tuple, list)) else (timeout,)
+    for value in values:
+        if value is None:
+            continue
+        if not isinstance(value, (int, float)) or isinstance(value, bool):
+            raise TypeError(f"timeout must be seconds or a (connect, read) pair, got {value!r}")
+        if value < 0:
+            raise ValueError(f"timeout must not be negative, got {value!r}")
 
 
 def _split_timeout(timeout: Any) -> tuple[float | None, dict[str, Any]]:

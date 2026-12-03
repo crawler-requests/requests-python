@@ -222,3 +222,39 @@ def test_response_cookies_can_seed_a_new_session(server):
     with rc.Session(cookies=jar) as session:
         echo = session.get(f"{server.base}/echo").json()["headers"]
     assert "sid=abc123" in echo["cookie"] and "theme=dark" in echo["cookie"]
+
+
+# -- argument validation names the argument -------------------------------
+
+def test_bad_header_name_is_invalid_header():
+    with pytest.raises(rc.InvalidHeader, match="invalid header name"):
+        rc.get("http://example.com/", headers={"bad\nname": "x"})
+
+
+def test_header_value_with_newline_is_invalid_header():
+    with pytest.raises(rc.InvalidHeader, match="newline"):
+        rc.get("http://example.com/", headers={"X": "a\r\nb"})
+
+
+def test_negative_timeout_is_rejected_early():
+    with pytest.raises(ValueError, match="negative"):
+        rc.Session(timeout=-1)
+    with pytest.raises(ValueError, match="negative"):
+        rc.get("http://example.com/", timeout=-1)
+
+
+def test_bad_timeout_type_names_the_argument():
+    with pytest.raises(TypeError, match="timeout"):
+        rc.get("http://example.com/", timeout="slow")
+
+
+def test_bad_auth_type_names_the_argument():
+    with pytest.raises(TypeError, match="auth"):
+        rc.get("http://example.com/", auth=123)
+
+
+def test_closed_session_is_session_closed(server):
+    session = rc.Session()
+    session.close()
+    with pytest.raises(rc.SessionClosed):
+        session.get(f"{server.base}/index.html")
