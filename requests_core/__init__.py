@@ -800,6 +800,11 @@ class Session:
     def head(self, url: str, **kwargs: Any) -> Response:
         return self.request("HEAD", url, **kwargs)
 
+    def download(self, url: str, path: Any, **kwargs: Any) -> "Response":
+        """Fetch ``url`` and write the body to ``path`` in one call."""
+        response = self.request("GET", url, **kwargs)
+        return response.save(path)
+
     def options(self, url: str | None = None, **kwargs: Any) -> Any:
         if url is None:
             # `Session.options` with no URL is the handle's option report, as

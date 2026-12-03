@@ -290,6 +290,15 @@ class Response:
             "header_size": self.header_size,
         }
 
+    def save(self, path: Any) -> "Response":
+        """Write the body to ``path`` and return ``self``."""
+        from pathlib import Path
+
+        target = Path(path)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(self.content)
+        return self
+
     def show(self) -> "Response":
         """Print a short status block to stdout and return ``self``.
 

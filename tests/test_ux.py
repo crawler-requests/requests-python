@@ -177,3 +177,18 @@ def test_default_profile_switches_the_module_verbs(server):
 def test_set_default_profile_unknown_is_rejected():
     with pytest.raises(rc.ImpersonateError):
         rc.set_default_profile("definitely-not-a-profile")
+
+
+def test_download_writes_the_body(server, tmp_path):
+    target = tmp_path / "nested" / "out.txt"
+    with rc.Session() as session:
+        response = session.download(f"{server.base}/index.html", target)
+    assert target.read_text() == "hello from requests-core"
+    assert response.status_code == 200
+
+
+def test_response_save_returns_self(server, tmp_path):
+    target = tmp_path / "body.bin"
+    r = rc.get(f"{server.base}/binary")
+    assert r.save(target) is r
+    assert target.read_bytes() == r.content
