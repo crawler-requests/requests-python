@@ -90,6 +90,7 @@ RciClient *rci_client_new(const char *profile);
  *
  *     // fingerprint knobs, the ClientBuilder setters curl_cffi's extra_fp tunes:
  *     "base_headers": false,       drop the preset's own headers,
+ *     "default_headers": false,    curl_cffi's name for the same switch,
  *     "ciphers": "TLS_AES_128_GCM_SHA256:...",   replace the cipher list,
  *     "curves": "X25519:P-256",                  replace the groups,
  *     "sigalgs": "ecdsa_secp256r1_sha256:...",   replace the sigalgs,
@@ -125,6 +126,7 @@ RciClient *rci_client_new(const char *profile);
  *     "proxy_credential_no_reuse": true,
  *
  *     "discard_cookies": true,     record Set-Cookie but never send cookies back,
+ *     "auth": ["user","pass"],     Authorization: Basic on every request,
  *     "cookies": [["sid","abc"]],  start the jar with these name/value pairs,
  *     "params": [["k","v"]],       query parameters added to every request,
  *     "retry": 2,                  retry transient protocol errors this many times,

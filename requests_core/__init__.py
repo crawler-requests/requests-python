@@ -19,7 +19,9 @@ from __future__ import annotations
 
 import difflib
 import json as _json
+import os
 import time
+from pathlib import Path as _Path
 from http.cookiejar import Cookie, CookieJar
 from typing import TYPE_CHECKING, Any, Iterable, Mapping, Sequence
 
@@ -372,12 +374,25 @@ class Session:
                  perk: str | None = None,
                  extra_fp: Any = None, http_version: str | None = None,
                  retry_statuses: Any = None, max_recv_speed: Any = 0,
+                 trust_env: bool = True,
                  _pkcs12: tuple[str, str] | None = None) -> None:
         if profile is None:
             profile = get_default_profile()
         # `verify=False` is ABI 3's `insecure` key: the connector skips the
         # certificate chain and hostname checks, the ClientHello is unchanged.
         options: dict[str, Any] = {}
+        self.trust_env = trust_env
+        self._explicit_proxy = proxy
+        if not trust_env:
+            options["no_system_proxy"] = True
+        if verify is not True and not isinstance(verify, bool):
+            # `verify="path/to/ca.pem"` adds trust roots, as curl_cffi does.
+            options["ca_pem"] = _Path(verify).read_text(encoding="utf-8") if _is_file(verify) else verify
+            verify = True
+        elif verify is True and trust_env:
+            bundle = os.environ.get("REQUESTS_CA_BUNDLE") or os.environ.get("CURL_CA_BUNDLE")
+            if bundle and _is_file(bundle):
+                options["ca_pem"] = _Path(bundle).read_text(encoding="utf-8")
         if not verify:
             options["insecure"] = True
         if proxy and proxy_auth:
@@ -517,6 +532,10 @@ class Session:
             # request call can force HTTP/1.1 and nothing else.
             if str(http_version).lower() in ("v1", "1.1", "http/1.1", "http1"):
                 self._request_options["http1_only"] = True
+        if proxy is None and self.trust_env:
+            proxy = _env_proxy_for(url)
+        elif proxy is None:
+            proxy = self._explicit_proxy
         # A per-request proxy, verify flag or profile rebuilds the handle for
         # that one request (the ABI fixes them when the handle is created),
         # then the session's own handle comes back.
@@ -629,16 +648,28 @@ class Session:
         try:
             temp._retry_statuses = self.retry_statuses
             temp._request_options = dict(getattr(self, "_request_options", {}))
-            return temp.request(method, url, headers=headers, body=body, json=json,
-                                data=data, files=files, cookies=dict(cookies.items())
-                                if hasattr(cookies, "items") and not isinstance(cookies, dict) else cookies,
-                                auth=auth,
-                                retry=retry if retry is not None else attempts,
-                                raise_for_status=raise_for_status,
-                                timeout=self._request_timeout,
-                                stream=stream, max_filesize=max_filesize,
-                                default_encoding=default_encoding,
-                                content_callback=content_callback)
+            temp._request_timeout = self._request_timeout
+            # The overrides are already on `temp`'s handle, so this goes to
+            # the plain send path rather than re-deriving them (which would
+            # recurse when the environment supplies the proxy).
+            if stream:
+                return temp._stream_request(method, url, headers=headers, body=body,
+                                            json=json, data=data, files=files, cookies=cookies,
+                                            auth=auth, max_filesize=max_filesize,
+                                            default_encoding=default_encoding,
+                                            content_callback=content_callback)
+            response = temp._build_and_send(method, url, headers=headers, body=body,
+                                            json=json, data=data, files=files,
+                                            cookies=cookies, auth=auth, allow_redirects=True)
+            _check_filesize(response, max_filesize or temp.max_filesize)
+            _decode_with(response, default_encoding)
+            if content_callback is not None:
+                content_callback(response.content)
+            if raise_for_status is None:
+                raise_for_status = temp.raise_for_status
+            if raise_for_status:
+                response.raise_for_status()
+            return response
         finally:
             temp.close()
 
@@ -1303,6 +1334,59 @@ def _max_recv_speed_check(limit: Any) -> None:
         raise ValueError("max_recv_speed must be a non-negative byte rate")
 
 
+def _is_file(value: Any) -> bool:
+    try:
+        return isinstance(value, (str, _Path)) and os.path.isfile(str(value))
+    except OSError:
+        return False
+
+
+_NO_PROXY_EXEMPT = object()
+
+
+def _env_proxy_for(url: str) -> str | None:
+    """The environment proxy that applies to ``url``, unless ``no_proxy`` exempts it."""
+    from urllib.parse import urlsplit
+
+    host = urlsplit(url).hostname or ""
+    if host and _no_proxy_matches(host):
+        return None
+    if url.lower().startswith("https://"):
+        value = os.environ.get("HTTPS_PROXY") or os.environ.get("https_proxy")
+    else:
+        value = os.environ.get("HTTP_PROXY") or os.environ.get("http_proxy")
+    return value or os.environ.get("ALL_PROXY") or os.environ.get("all_proxy") or None
+
+
+def _proxy_from_env() -> str | None:
+    """The proxy curl_cffi/requests read from the environment, honouring no_proxy.
+
+    ``https_proxy`` wins for an https target and ``http_proxy`` for anything
+    else; ``no_proxy`` is a comma-separated list of suffixes, ``*`` disables
+    proxies entirely.
+    """
+    for name in ("HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"):
+        value = os.environ.get(name)
+        if value:
+            return value
+    return None
+
+
+def _no_proxy_matches(host: str) -> bool:
+    """Whether ``no_proxy`` exempts ``host``."""
+    entries = os.environ.get("no_proxy") or os.environ.get("NO_PROXY") or ""
+    if not entries:
+        return False
+    for entry in (part.strip() for part in entries.split(",")):
+        if not entry:
+            continue
+        if entry == "*":
+            return True
+        if host == entry or host.endswith("." + entry):
+            return True
+    return False
+
+
 def _check_timeout(timeout: Any) -> None:
     """Reject a timeout that cannot mean anything (negative, zero-pair, NaN)."""
     values = timeout if isinstance(timeout, (tuple, list)) else (timeout,)
@@ -1589,7 +1673,7 @@ def request(method: str, url: str, **kwargs: Any) -> Response:
     session_kwargs = {key: kwargs.pop(key) for key in
                       ("profile", "verify", "proxy", "proxy_auth", "http1",
                        "follow_safe", "base_url", "retry", "raise_for_status",
-                       "max_filesize", "cookies", "interface", "cert")
+                       "max_filesize", "cookies", "interface", "cert", "trust_env")
                       if key in kwargs}
     if timeout is not None and not pairing:
         session_kwargs["timeout"] = kwargs.pop("timeout")

@@ -203,7 +203,7 @@ def _tls_handshake_failed(url: str | None) -> bool:
     try:
         import requests_core as _rc
 
-        _rc.Session(verify=False, timeout=5).request("GET", url)
+        _rc.Session(verify=False, timeout=5, trust_env=False).request("GET", url)
         return True
     except Exception:
         return False

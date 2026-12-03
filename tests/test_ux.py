@@ -258,3 +258,40 @@ def test_closed_session_is_session_closed(server):
     session.close()
     with pytest.raises(rc.SessionClosed):
         session.get(f"{server.base}/index.html")
+
+
+# -- environment trust -----------------------------------------------------
+
+def test_env_proxy_respects_no_proxy(monkeypatch):
+    monkeypatch.setenv("https_proxy", "http://proxy.test:3128")
+    monkeypatch.setenv("no_proxy", "127.0.0.1,localhost")
+    assert rc._env_proxy_for("https://example.com/") == "http://proxy.test:3128"
+    assert rc._env_proxy_for("https://127.0.0.1:9/") is None
+
+
+def test_trust_env_false_ignores_the_proxy(monkeypatch, server):
+    monkeypatch.setenv("https_proxy", "http://127.0.0.1:9")
+    monkeypatch.setenv("http_proxy", "http://127.0.0.1:9")
+    monkeypatch.delenv("no_proxy", raising=False)
+    monkeypatch.delenv("NO_PROXY", raising=False)
+    with rc.Session(trust_env=False) as session:
+        assert session.request("GET", f"{server.base}/index.html").status_code == 200
+
+
+def test_verify_accepts_a_ca_bundle_path(tmp_path):
+    bundle = tmp_path / "ca.pem"
+    bundle.write_text("-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n")
+    # The bundle is read and handed to the engine; a bogus body is reported
+    # from the engine's own parser, which proves the path was used.
+    with pytest.raises(rc.RciError, match="ca_pem"):
+        rc.Session(verify=str(bundle))
+
+
+def test_env_proxy_is_used_unless_trust_env_is_false(monkeypatch, server):
+    monkeypatch.setenv("http_proxy", "http://127.0.0.1:9")
+    monkeypatch.setenv("https_proxy", "http://127.0.0.1:9")
+    monkeypatch.delenv("no_proxy", raising=False)
+    monkeypatch.delenv("NO_PROXY", raising=False)
+    with rc.Session() as session:
+        with pytest.raises(rc.ProxyError):
+            session.get(f"{server.base}/index.html", timeout=3)
