@@ -295,3 +295,13 @@ def test_env_proxy_is_used_unless_trust_env_is_false(monkeypatch, server):
     with rc.Session() as session:
         with pytest.raises(rc.ProxyError):
             session.get(f"{server.base}/index.html", timeout=3)
+
+
+def test_base_url_from_the_module_verbs(server):
+    assert rc.get("/index.html", base_url=server.base).status_code == 200
+
+
+def test_relative_path_under_base_url_keeps_params(server):
+    with rc.Session(base_url=server.base) as session:
+        r = session.get("echo", params={"x": 1})
+    assert "x=1" in r.url
