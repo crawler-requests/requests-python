@@ -629,11 +629,12 @@ class Session:
         if cookies is None:
             jar = self.cookies.merge(None)
             cookies = jar or None
-        if timeout is NOT_SET or (isinstance(timeout, _NotSet)):
+        if isinstance(timeout, _NotSet):
             timeout = self.timeout
         elif timeout is None:
-            # An explicit None means "no timeout": the engine's default stands.
-            timeout = None
+            # An explicit None means "no timeout": the engine's own default
+            # applies instead of the session's.
+            self._request_timeout = None
         if verify is None:
             verify = self.verify
         if proxy is None and proxies is None and self.proxies:
