@@ -12,6 +12,9 @@
 - [x] `Cookies` / `Headers` / `CurlMime` 方法名 + 参数名
 - [x] 模块导出名 34/34
 - [x] 异常类全套 + 继承关系 + `.code`
+- [x] 子模块：`session` `cookies` `headers` `models` `utils` `exceptions`
+      `errors` `websockets` `impersonate`
+- [x] `NOT_SET` 哨兵（`requests_core.NOT_SET` 与 `.utils.NOT_SET` 同一个）
 
 验证：`tests/test_curl_cffi_parity.py`
 
