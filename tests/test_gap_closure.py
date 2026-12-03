@@ -254,6 +254,24 @@ def test_http_version_forces_http1(server, spelling):
     assert response.version_text == "HTTP/1.1"
 
 
+def test_http_version_v2_uses_the_per_request_version_switch(server):
+    """The transport takes the version per request, so v2 needs no rebuild."""
+    from requests_core import _http_version_spelling
+
+    assert _http_version_spelling("v2") == "2.0"
+    assert _http_version_spelling("v2tls") == "2tls"
+    assert _http_version_spelling("v2_prior_knowledge") == "2_prior_knowledge"
+    # The loopback server is HTTP/1.1-only, so asking for h2 prior knowledge
+    # there is a transport failure, not a silent downgrade.
+    with pytest.raises(rc.RequestException):
+        rc.get(f"{server.base}/index.html", http_version="v2_prior_knowledge", timeout=2)
+
+
+def test_http_version_v2tls_refuses_a_cleartext_url(server):
+    with pytest.raises(rc.SSLError, match="only applies to https"):
+        rc.get(f"{server.base}/index.html", http_version="v2tls")
+
+
 def test_http_version_v3_takes_the_quic_path(server):
     # `v3only` names the strict QUIC call; the loopback server has no UDP
     # listener, so the failure is the engine's connection error, not HTTP/1.1.

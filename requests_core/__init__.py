@@ -862,6 +862,12 @@ class Session:
             version, h3 = _http_version_option(http_version)
             if version == _HTTP_V1:
                 self._request_options["http1_only"] = True
+            elif version == _HTTP_V2:
+                spelling = _http_version_spelling(http_version)
+                if spelling is not None:
+                    # The transport takes the version per request, so h2/h2c
+                    # needs no client rebuild (unlike the handle build).
+                    self._request_options["http_version"] = spelling
             elif version == _HTTP_V3:
                 # The engine's QUIC path takes the authority, not a flag; the
                 # URL's own host:port is what it connects to.
@@ -2016,6 +2022,26 @@ def _http_version_option(version: Any) -> tuple[str | None, bool]:
     if text in ("v3", "3", "v3only", "http/3", "http3"):
         return _HTTP_V3, text == "v3only"
     return None, False
+
+
+_HTTP_VERSION_SPELLINGS = {
+    # The engine's per-request `http_version` spellings (rci.h): 1.1, 2.0,
+    # 2tls and 2_prior_knowledge. curl_cffi's literal names map onto them.
+    "v2": "2.0",
+    "v2tls": "2tls",
+    "v2_prior_knowledge": "2_prior_knowledge",
+    "http2": "2.0",
+    "http/2": "2.0",
+}
+
+
+def _http_version_spelling(version: Any) -> str | None:
+    """The engine spelling for a non-h3 ``http_version``, or None."""
+    chosen, _strict = _http_version_option(version)
+    if chosen != _HTTP_V2:
+        return None
+    text = str(getattr(version, "value", version)).lower()
+    return _HTTP_VERSION_SPELLINGS.get(text, "2.0")
 
 
 def _http3_option(http3: Any) -> dict[str, Any]:

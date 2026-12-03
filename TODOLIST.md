@@ -155,6 +155,22 @@
 - 剩余差异只在私有属性（`_closed`、`_thread`、`queue`、`stream_task` 等），
   没有对等语义。
 
+## 已补齐：`http_version` 的 h2 系列
+
+- [x] `v2` / `v2tls` / `v2_prior_knowledge` 之前被静默丢成 HTTP/1.1（只接了
+      `http1_only`）。现在按引擎的请求级 `http_version` 开关下发（`2.0` /
+      `2tls` / `2_prior_knowledge`），明文 URL 上 `v2tls` 会明确报错而不是降级。
+      唯一的引擎限制：不支持 `Connection: Upgrade` 式的 h2c 协商（curl_cffi 在
+      明文 http 上会发 `Upgrade: h2c`），引擎只有 h2c prior-knowledge。
+
+## 产品定位差异（不是缺陷，显式记录）
+
+- `impersonate` 的默认值：curl_cffi 默认 `None`（用 libcurl 自己的 ClientHello 和
+  最少请求头）；本包默认 `chrome150`（这是本包的卖点：不发请求也像浏览器）。因此
+  同一请求两边发出的头集合不同，`download_size` 等计数也就不同（服务端回显）。
+  显式 `impersonate="chrome150"` 时两边一致。要在本包复现 curl_cffi 的最小头，
+  用 `default_headers=False`。
+
 ## 验证
 
 ```bash
