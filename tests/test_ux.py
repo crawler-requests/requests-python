@@ -418,3 +418,14 @@ def test_redirect_history_is_per_request(server):
         # A second request must not inherit the first one's hops.
         assert len(session.get(f"{server.base}/redirect/2", timeout=5).history) == 2
         assert len(session.get(f"{server.base}/status/404").history) == 0
+
+
+def test_session_impersonate_switch_by_name(server):
+    with rc.Session() as session:
+        session.impersonate = "firefox155"
+        echo = session.get(f"{server.base}/echo").json()["headers"]
+        assert "Firefox/155" in echo["user-agent"]
+        assert session.wire_profile == "firefox155"
+        session.impersonate = "chrome150"
+        echo = session.get(f"{server.base}/echo").json()["headers"]
+        assert "Chrome/150" in echo["user-agent"]
