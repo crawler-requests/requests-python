@@ -414,6 +414,8 @@ class Session:
                  _pkcs12: tuple[str, str] | None = None) -> None:
         if profile is None:
             profile = get_default_profile()
+        if impersonate:
+            profile = impersonate.partition(":")[0]
         # `verify=False` is ABI 3's `insecure` key: the connector skips the
         # certificate chain and hostname checks, the ClientHello is unchanged.
         options: dict[str, Any] = {}
@@ -485,6 +487,7 @@ class Session:
         self.max_filesize = _response_limit(max_filesize)
         self.cookies = _CookieJar(cookies)
         self.profile = profile
+        self._base_profile = profile
         self._lib = library or default_library()
         if profile not in self._lib.profiles():
             # Raise the close-match hint instead of the engine's bare message.
@@ -505,7 +508,9 @@ class Session:
         self.timeout = timeout
         self.allow_redirects = allow_redirects
         self.max_redirects = max_redirects
-        self.impersonate = impersonate
+        # A ctor-time impersonate is the starting preset itself, not a live
+        # override; clearing the attribute returns to the base profile.
+        self.impersonate = None
         self.ja3 = ja3
         self.akamai = akamai
         self.default_headers = default_headers
@@ -516,6 +521,50 @@ class Session:
         # single `proxy` in its "all" slot.
         self.proxies = _proxies_mapping(proxy) if proxy else None
         self.proxy_auth = proxy_auth
+        self._built_options = {k: v for k, v in self._handle_options().items() if k != "_profile"}
+        self._built_profile = self._base_profile
+
+    def _handle_options(self) -> dict[str, Any]:
+        """The handle-level options implied by the session's current attributes."""
+        options = dict(self._options)
+        if getattr(self, "verify", True) is False:
+            options["insecure"] = True
+        else:
+            options.pop("insecure", None)
+        proxy = _pick_proxy(self.proxies) if getattr(self, "proxies", None) else None
+        if proxy:
+            if getattr(self, "proxy_auth", None):
+                user, password = (self.proxy_auth if isinstance(self.proxy_auth, (tuple, list))
+                                  else (self.proxy_auth, None))
+                proxy = _proxy_with_credentials(proxy, user, password)
+            options["proxy"] = proxy
+        else:
+            options.pop("proxy", None)
+        impersonate = getattr(self, "impersonate", None)
+        if impersonate:
+            options["_profile"] = impersonate.partition(":")[0]
+        timeout = getattr(self, "timeout", None)
+        if isinstance(timeout, (int, float)) and timeout is not None:
+            options["timeout_ms"] = int(timeout * 1000)
+        elif timeout is not None:
+            connect, _read = timeout
+            options.pop("timeout_ms", None)
+            if connect:
+                options["connect_timeout_ms"] = int(connect * 1000)
+        return options
+
+    def _sync_handle(self) -> None:
+        """Rebuild the handle when a session attribute it was built from changed."""
+        wanted = self._handle_options()
+        wanted_profile = wanted.pop("_profile", None) or self._base_profile
+        if wanted == self._built_options and wanted_profile == self._built_profile:
+            return
+        self._handle.close()
+        profile = wanted_profile
+        self._handle = Handle(self._lib, profile, wanted or None)
+        self._built_options = wanted
+        self._built_profile = profile
+        self.profile = profile
 
     def _options_without_follow(self) -> dict[str, Any] | None:
         options = dict(self._options)
@@ -544,6 +593,7 @@ class Session:
                 extra_fp: Any = None, base_url: str | None = None,
                 default_encoding_errors: str = "replace") -> Response:
         method = method.upper()
+        self._sync_handle()
         # Session-level attributes first; a per-call argument overrides them.
         if self.headers:
             merged = dict(self.headers)
@@ -556,6 +606,12 @@ class Session:
             cookies = jar or None
         if timeout is None:
             timeout = self.timeout
+        if verify is None:
+            verify = self.verify
+        if proxy is None and proxies is None and self.proxies:
+            proxies = self.proxies
+        if proxy_auth is None:
+            proxy_auth = self.proxy_auth
         if allow_redirects is None:
             allow_redirects = self.allow_redirects
         if max_redirects is None:
@@ -1407,8 +1463,10 @@ def _pick_proxy(proxies: Any) -> str | None:
     if isinstance(proxies, str):
         return proxies
     if isinstance(proxies, Mapping):
-        for scheme in ("https", "http"):
-            if scheme in proxies and proxies[scheme]:
+        # curl_cffi puts a single proxy in the "all" slot; requests uses the
+        # scheme names. All three are accepted.
+        for scheme in ("all", "https", "http"):
+            if proxies.get(scheme):
                 return str(proxies[scheme])
         return None
     return None
