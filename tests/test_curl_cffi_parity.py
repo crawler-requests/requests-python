@@ -263,3 +263,11 @@ def test_async_websocket_round_trip():
     finally:
         httpd.shutdown()
         httpd.server_close()
+
+
+def test_redirect_history_and_redirect_url(server):
+    r = rc.get(f"{server.base}/redirect/2")
+    assert len(r.history) == 2, r.history
+    assert r.history[0]["status_code"] == 302
+    assert r.redirect_url == r.url
+    assert r.redirect_count >= 2

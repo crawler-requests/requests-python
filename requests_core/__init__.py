@@ -257,6 +257,20 @@ def _check_filesize(response: "Response", limit: int | None) -> None:
         "(max_filesize)")
 
 
+def _redirect_history(lines: list[str]) -> list[dict[str, Any]]:
+    """The engine's ``"<status>\t<url>"`` redirect lines as curl_cffi's history dicts."""
+    entries: list[dict[str, Any]] = []
+    for line in lines:
+        status, _, url = line.partition("\t")
+        if not url:
+            continue
+        code = int(status) if status.isdigit() else 0
+        if not status.isdigit():
+            url = line
+        entries.append({"status_code": code, "url": url, "headers": {}})
+    return entries
+
+
 class Session:
     """A client handle for one profile, reusing connections and cookies.
 
@@ -808,6 +822,11 @@ class Session:
         activity = handle.activity()
         response.cookies = _cookies_view(_parse_cookie_changes(activity.get("cookies", [])))
         response.redirects = list(activity.get("redirects", []))
+        response.history = _redirect_history(response.redirects)
+        if response.history:
+            # curl_cffi's `redirect_url` is the final URL the chain landed on.
+            response.redirect_url = response.url
+        response.redirect_count = max(response.redirect_count, len(response.history))
         return response
 
     def _full_url(self, url: str) -> str:
