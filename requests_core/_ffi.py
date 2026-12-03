@@ -315,7 +315,8 @@ class Library:
         self.header = header
         self.dll = (loader or load_shared_library)(library_path)
         if header:
-            self.signatures = parse_header(open(header, encoding="utf-8").read())
+            with open(header, encoding="utf-8") as handle:
+                self.signatures = parse_header(handle.read())
         else:
             self.signatures = dict(_BUILTIN_SIGNATURES)
         self._bind()

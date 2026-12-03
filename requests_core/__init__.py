@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import difflib
 import json as _json
+import warnings
 import os
 import time
 from pathlib import Path as _Path
@@ -516,6 +517,10 @@ class Session:
         self.default_headers = default_headers
         self.default_encoding = default_encoding
         self.curl_options = dict(curl_options or {})
+        if self.curl_options:
+            warnings.warn(
+                "curl_options is accepted for signature parity but has no effect: the C ABI "
+                "exposes no raw libcurl option passthrough", stacklevel=2)
         self.curl_infos = list(curl_infos or [])
         # curl_cffi's spelling of the proxy: a scheme -> URL mapping, or the
         # single `proxy` in its "all" slot.
