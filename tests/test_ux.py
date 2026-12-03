@@ -214,3 +214,11 @@ def test_http3_get_defaults_the_host_and_version():
     assert r.status_code == 200
     assert r.http_version == "HTTP/3.0"
     assert r.url == "https://quic.nginx.org/"
+
+
+def test_response_cookies_can_seed_a_new_session(server):
+    response = rc.get(f"{server.base}/cookie")
+    jar = rc.Cookies(response.cookies)
+    with rc.Session(cookies=jar) as session:
+        echo = session.get(f"{server.base}/echo").json()["headers"]
+    assert "sid=abc123" in echo["cookie"] and "theme=dark" in echo["cookie"]

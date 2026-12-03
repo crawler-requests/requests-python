@@ -1,5 +1,14 @@
 """requests-core: a requests-shaped Python client over the rust-curl-impersonate engine.
 
+Quick start::
+
+    import requests_core as requests
+    r = requests.get("https://tls.peet.ws/api/all")
+    print(r.status_code, r.elapsed_ms)
+
+The command line is ``python -m requests_core <url>`` (or the installed
+``requests-core`` script); see ``python -m requests_core --help``.
+
 The browser-fingerprint logic lives in the Rust crate
 https://github.com/crawler-requests/rust-curl-impersonate and is shipped into
 this package as one shared library per platform under ``native/``. Every
