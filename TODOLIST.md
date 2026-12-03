@@ -185,6 +185,8 @@
 ## 验证
 
 ```bash
-python3 -m pytest -q          # 联网用例默认跳过
-python3 scripts/api_audit.py  # ABI 函数 / Python 公开面逐项对照
+python3 -m pytest -q          # 370 passed / 79 skipped（联网用例默认跳过）
+python3 scripts/api_audit.py  # ABI 函数 / Python 公开面逐项对照，verdict: ALIGNED
 ```
+
+`tests/test_gap_closure.py` 是这轮行为的清单：每条测试名就是它守的那个差距。
