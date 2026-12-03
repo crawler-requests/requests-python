@@ -157,15 +157,24 @@ def library(path: str | None = None) -> Library:
     return default_library(path)
 
 
-def http3_get(profile: str, addr: str, host: str, path: str = "/") -> Response:
+def http3_get(profile: str, addr: str, host: str | None = None, path: str = "/") -> Response:
     """One HTTP/3 GET against ``addr`` ("ip:port") with ``host`` as SNI/authority.
+
+    ``host`` defaults to ``addr``'s host when it is a name, so
+    ``http3_get("chrome150", "quic.nginx.org:443")`` works without repeating it.
+    
 
     The profile must carry an HTTP/3 record (``profile_info(name)["has_http3"]``);
     otherwise the engine returns an error, surfaced as :class:`ResponseError`.
     Unlike the HTTP/1-2 paths this does not reuse a session, so cookies and
     redirect history are empty on the :class:`Response`.
     """
-    return Response(default_library().http3_get(profile, addr, host, path))
+    if host is None:
+        host = addr.rsplit(":", 1)[0] if ":" in addr else addr
+    reply = default_library().http3_get(profile, addr, host, path)
+    reply.setdefault("version", "HTTP/3.0")
+    reply.setdefault("url", f"https://{host}{path}")
+    return Response(reply)
 
 
 _KIB = 1024

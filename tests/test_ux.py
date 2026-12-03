@@ -203,3 +203,14 @@ def test_ssl_failure_is_an_ssl_error_with_a_certificate_hint():
 def test_advice_prefers_the_subclass():
     assert rc.exceptions.advice(rc.SSLError()) != rc.exceptions.advice(rc.ConnectionError())
     assert rc.exceptions.advice(rc.TerminatedError()).startswith("another thread")
+
+
+def test_http3_get_defaults_the_host_and_version():
+    """Needs outbound UDP; skipped when the QUIC peer is unreachable."""
+    try:
+        r = rc.http3_get("chrome150", "quic.nginx.org:443")
+    except rc.RequestException as error:
+        pytest.skip(f"QUIC peer unreachable: {error}")
+    assert r.status_code == 200
+    assert r.http_version == "HTTP/3.0"
+    assert r.url == "https://quic.nginx.org/"
