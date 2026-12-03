@@ -390,3 +390,31 @@ def test_retry_strategy_exponential(server):
         session.get(f"{server.base}/status/500")
     # 0.1 then 0.2 s
     assert time.monotonic() - start >= 0.25
+
+
+# -- session mutation covers every documented knob --------------------------
+
+def test_session_retry_can_be_reassigned_as_an_int(server):
+    with rc.Session(retry=3) as session:
+        session.retry = 0
+        with pytest.raises(rc.ConnectionError):
+            session.get("http://127.0.0.1:9/", timeout=2)
+
+
+def test_session_retry_strategy_reassignment(server):
+    with rc.Session() as session:
+        session.retry = rc.RetryStrategy(count=2, delay=0.1)
+        assert session.retry.count == 2
+
+
+def test_per_request_max_redirects_is_forwarded(server):
+    with pytest.raises(rc.TooManyRedirects):
+        rc.get(f"{server.base}/redirect/loop", max_redirects=1, timeout=5)
+
+
+def test_redirect_history_is_per_request(server):
+    with rc.Session() as session:
+        assert len(session.get(f"{server.base}/redirect/2").history) == 2
+        # A second request must not inherit the first one's hops.
+        assert len(session.get(f"{server.base}/redirect/2", timeout=5).history) == 2
+        assert len(session.get(f"{server.base}/status/404").history) == 0
