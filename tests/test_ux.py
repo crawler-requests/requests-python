@@ -1,0 +1,142 @@
+"""User-experience surface: typed errors, hints, CLI, Response helpers."""
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+
+import pytest
+
+import requests_core as rc
+from tests.server import Server
+
+
+@pytest.fixture(scope="module")
+def server():
+    instance = Server()
+    yield instance
+    instance.close()
+
+
+# -- errors name their class and their fix ----------------------------------
+
+def test_refused_connection_is_a_connection_error_with_code():
+    with pytest.raises(rc.ConnectionError) as info:
+        rc.get("http://127.0.0.1:9/", timeout=1)
+    assert info.value.code == 7
+    assert "connect" in str(info.value).lower()
+
+
+def test_unresolvable_host_is_a_dns_error():
+    with pytest.raises(rc.DNSError):
+        rc.get("http://no-such-host-ux.invalid/", timeout=3)
+
+
+def test_missing_scheme_names_the_fix():
+    with pytest.raises(rc.MissingSchema, match="https://example.com"):
+        rc.get("example.com")
+
+
+def test_empty_url_is_url_required():
+    with pytest.raises(rc.URLRequired):
+        rc.get("")
+
+
+def test_bad_scheme_is_invalid_schema():
+    with pytest.raises(rc.InvalidSchema):
+        rc.get("ftp://example.com/")
+
+
+def test_timeout_is_a_timeout():
+    with pytest.raises(rc.Timeout):
+        rc.get("http://10.255.255.1:81/", timeout=0.3)
+
+
+def test_unknown_profile_lists_close_matches():
+    with pytest.raises(rc.ImpersonateError) as info:
+        rc.Session("chrome15")
+    assert "chrome150" in str(info.value)
+
+
+def test_every_typed_error_is_also_an_rci_error():
+    for name in ("ConnectionError", "DNSError", "Timeout", "InvalidURL",
+                 "ImpersonateError", "TooManyRedirects", "SSLError"):
+        assert issubclass(getattr(rc, name), rc.RciError), name
+
+
+def test_hierarchy_matches_curl_cffi():
+    import curl_cffi.requests.exceptions as theirs
+    assert issubclass(rc.ConnectTimeout, rc.Timeout)
+    assert issubclass(rc.ReadTimeout, rc.Timeout)
+    assert issubclass(rc.DNSError, rc.ConnectionError)
+    assert issubclass(rc.SSLError, rc.ConnectionError)
+    # curl_cffi's own bases agree where they define a subclass
+    assert issubclass(theirs.ConnectTimeout, theirs.Timeout)
+    assert issubclass(theirs.ReadTimeout, theirs.Timeout)
+
+
+# -- Response helpers -------------------------------------------------------
+
+def test_response_info_reports_every_diagnostic(server):
+    with rc.Session() as session:
+        info = session.get(f"{server.base}/index.html", timeout=5).info()
+    for key in ("status", "reason", "http_version", "url", "redirect_count",
+                "elapsed_ms", "primary_ip", "primary_port", "download_size",
+                "upload_size", "header_size"):
+        assert key in info, key
+    assert info["status"] == 200
+
+
+def test_response_show_prints_status_and_body(server, capsys):
+    r = rc.get(f"{server.base}/index.html").show()
+    out = capsys.readouterr().out
+    assert "200" in out and "hello from requests-core" in out
+    assert r.status_code == 200
+
+
+def test_response_json_raises_the_package_error(server):
+    r = rc.get(f"{server.base}/index.html")
+    with pytest.raises(rc.JSONDecodeError):
+        r.json()
+
+
+# -- CLI --------------------------------------------------------------------
+
+def _cli(*args: str) -> subprocess.CompletedProcess:
+    return subprocess.run([sys.executable, "-m", "requests_core", *args],
+                          capture_output=True, text=True, timeout=60)
+
+
+def test_cli_version_and_lists():
+    assert _cli("--version").stdout.strip() == str(rc.version())
+    assert "chrome150" in _cli("--targets").stdout
+    # The CLI runs in a fresh process, so it sees the built-in library only;
+    # other tests may have registered records in this process.
+    listed = _cli("--profiles").stdout.splitlines()
+    assert "chrome150" in listed and len(listed) > 300
+
+
+def test_cli_profile_info():
+    info = json.loads(_cli("--profile-info", "chrome150").stdout)
+    assert info["has_http3"] is True
+    assert _cli("--profile-info", "nope").returncode == 1
+
+
+def test_cli_get(server):
+    result = _cli("--json", f"{server.base}/echo")
+    assert result.returncode == 0
+    assert json.loads(result.stdout)["method"] == "GET"
+
+
+def test_cli_post_with_body_and_header(server):
+    result = _cli("-X", "POST", "-H", "X-Test: 1", "-d", "hello", f"{server.base}/echo")
+    assert result.returncode == 0
+    echo = json.loads(result.stdout)
+    assert echo["body"] == "hello"
+    assert echo["headers"]["x-test"] == "1"
+
+
+def test_cli_failure_exit_code():
+    result = _cli("http://127.0.0.1:9/")
+    assert result.returncode == 1
+    assert "error:" in result.stderr

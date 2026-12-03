@@ -203,7 +203,7 @@ def test_allow_redirects_true_follows_chain(server):
 
 def test_redirect_loop_is_bounded(server):
     # The engine caps redirects at 10; a loop must surface an error, not hang.
-    with pytest.raises(rc.ResponseError):
+    with pytest.raises(rc.TooManyRedirects):
         rc.get(f"{server.base}/redirect/loop")
 
 
@@ -216,14 +216,15 @@ def test_per_request_opt_out_is_reversible(server):
 
 def test_follow_safe_option_refuses_loopback(server):
     # follow_safe=True rejects a redirect whose target is loopback.
-    with pytest.raises(rc.ResponseError, match="blocked"):
+    with pytest.raises(rc.TooManyRedirects, match="blocked"):
         with rc.Session(follow_safe=True) as session:
             session.get(f"{server.base}/redirect")
 
 
-def test_binary_body_with_headers_refused(server):
-    with pytest.raises(ValueError):
-        rc.request("POST", f"{server.base}/echo", headers={"X": "1"}, body=b"\xff")
+def test_binary_body_with_headers_is_accepted(server):
+    # ABI 4 carries a hex body alongside per-request headers.
+    r = rc.request("POST", f"{server.base}/echo", headers={"X": "1"}, body=b"\xff")
+    assert r.status_code == 200
 
 
 # ---------------------------------------------------------------------------
@@ -344,13 +345,13 @@ def test_unknown_profile_raises():
         rc.get("http://127.0.0.1:1/", profile="missing")
 
 
-def test_unreachable_host_raises_response_error():
-    with pytest.raises(rc.ResponseError):
+def test_unreachable_host_raises_connection_error():
+    with pytest.raises(rc.ConnectionError):
         rc.get("http://127.0.0.1:9/", timeout=3)
 
 
-def test_bad_url_raises_response_error():
-    with pytest.raises(rc.ResponseError, match="URL"):
+def test_bad_url_raises_invalid_url():
+    with pytest.raises(rc.InvalidURL, match="scheme"):
         rc.get("not a url")
 
 
@@ -367,7 +368,7 @@ def test_http3_profile_without_quic_record_errors():
     # firefox155 carries no HTTP/3 record, so the engine refuses rather than
     # silently falling back to HTTP/2.
     assert rc.profile_info("firefox155")["has_http3"] is False
-    with pytest.raises(rc.ResponseError, match="HTTP/3 is unavailable"):
+    with pytest.raises(rc.InvalidSchema, match="HTTP/3"):
         rc.http3_get("firefox155", "127.0.0.1:443", "localhost", "/")
 
 

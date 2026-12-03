@@ -188,10 +188,11 @@ def test_binary_body_without_headers(server):
         assert r.status_code == 200
 
 
-def test_binary_body_with_headers_is_refused(server):
+def test_binary_body_with_headers_is_accepted(server):
+    # ABI 4's request options carry a hex body beside per-request headers.
     with rc.Session() as session:
-        with pytest.raises(ValueError):
-            session.post(f"{server.base}/echo", headers={"X-Test": "1"}, body=b"\xff")
+        r = session.post(f"{server.base}/echo", headers={"X-Test": "1"}, body=b"\xff")
+        assert r.status_code == 200
 
 
 def test_json_kwarg_sets_content_type(server):

@@ -52,19 +52,19 @@ def test_retry_stops_after_non_5xx(server):
 
 def test_retry_exhausts_on_transport_failure():
     # Every attempt fails to connect; the loop runs out and raises.
-    with pytest.raises(rc.ResponseError, match="Connect"):
+    with pytest.raises(rc.ConnectionError, match="Connect"):
         rc.get("http://127.0.0.1:9/", retry=1, timeout=2)
 
 
 def test_retry_raises_last_error_not_generic(server):
-    with pytest.raises(rc.ResponseError) as info:
+    with pytest.raises(rc.TooManyRedirects) as info:
         rc.get(f"{server.base}/redirect/loop", retry=1)
     # The engine's redirect-cap error must survive to the caller.
     assert "redirect" in str(info.value).lower()
 
 
 def test_per_request_retry_overrides_session():
-    with pytest.raises(rc.ResponseError):
+    with pytest.raises(rc.ConnectionError):
         with rc.Session(retry=5) as session:
             session.get("http://127.0.0.1:9/", retry=0, timeout=2)
 

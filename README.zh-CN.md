@@ -112,6 +112,39 @@ curl 的 `CURLOPT_SSLCERT`/`CURLOPT_SSLKEY`。
 表单编码、multipart、Basic auth 和 Cookie 都在 Python 侧组装
 （`requests_core/_encode.py`），做法与 curl_cffi 一致，所以不需要更宽的 ABI。
 
+## 命令行
+
+```bash
+python -m requests_core https://tls.peet.ws/api/all
+python -m requests_core -X POST -H 'Content-Type: application/json' -d '{"a":1}' https://httpbin.org/post
+python -m requests_core --json -v https://tls.peet.ws/api/all
+python -m requests_core --profiles | head
+python -m requests_core --profile-info firefox155
+python -m requests_core -k --timeout 5 https://self-signed.badssl.com/
+```
+
+同时安装 `requests-core` 控制台脚本。请求失败时退出码为 1，并把具体的错误打到
+stderr；`-v` 会打印 HTTP 版本、耗时、对端地址与 body/header 字节数。
+
+## 错误类型
+
+错误是有类型、带 curl 错误码的，与 curl_cffi 一致：
+
+| 情况 | 类 | `.code` |
+|---|---|---|
+| 连接被拒 / 被重置 | `ConnectionError` | 7 |
+| 域名无法解析 | `DNSError` | 6 |
+| 超时 | `Timeout` | 28 |
+| 证书 / 握手 | `SSLError` | 35 / 60 |
+| 重定向次数超限 | `TooManyRedirects` | 47 |
+| 只有主机名没有 scheme | `MissingSchema` | 3 |
+| 不支持的 scheme | `InvalidSchema` | 1 |
+| 被 `Session.terminate()` 中止 | `TerminatedError` | 42 |
+| 未知 profile | `ImpersonateError`（会列出最接近的名字） | — |
+
+它们都继承自 `RequestException`，而 `RequestException` 继承自本包最初的
+`RciError`，所以已有的 `except RciError` 继续有效。
+
 ## 原生库是怎么加载的
 
 各操作系统自己的动态链接器，经标准库调用——不是子进程，也不是外部 CLI：

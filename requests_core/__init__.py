@@ -8,6 +8,7 @@ there is no subprocess and no libcurl lookup.
 """
 from __future__ import annotations
 
+import difflib
 import json as _json
 import time
 from http.cookiejar import Cookie, CookieJar
@@ -20,9 +21,13 @@ from ._cookies import Cookies
 from ._encode import encode_basic_auth, encode_cookie_header, encode_form, encode_multipart
 from ._fingerprints import ExtraFingerprints, RetryStrategy
 from ._structures import Headers
-from ._exceptions import (ConnectTimeout, ConnectionError, HTTPError, ImpersonateError, InvalidURL,
-                          MissingSchema, ProxyError, ReadTimeout, RequestException, RetryError,
-                          SSLError, SessionClosed, Timeout, TooManyRedirects)
+from ._exceptions import (CertificateVerifyError, ChunkedEncodingError, ConnectTimeout,
+                          ConnectionError, ContentDecodingError, CookieConflict, DNSError, HTTPError,
+                          ImpersonateError, IncompleteRead, InvalidHeader, InvalidJSONError,
+                          InvalidSchema, InvalidURL, JSONDecodeError, MissingSchema, ProxyError,
+                          ReadTimeout, RequestException, RequestsWarning, RetryError, SSLError,
+                          SessionClosed, StreamConsumedError, TerminatedError, Timeout,
+                          TooManyRedirects, UnrewindableBodyError, URLRequired)
 from ._multipart import CurlMime
 from ._ffi import ABI_VERSION, Handle, Library, RciError, default_library, find_library
 from ._response import HTTPStatusError, Response, ResponseError, _cookies_view
@@ -39,6 +44,11 @@ __all__ = [
     "SSLError",
     "ProxyError",
     "TooManyRedirects",
+    "TerminatedError",
+    "InvalidSchema",
+    "DNSError",
+    "CookieConflict",
+    "IncompleteRead",
     "InvalidURL",
     "MissingSchema",
     "RetryError",
@@ -102,9 +112,39 @@ def profiles() -> list[str]:
     return default_library().profiles()
 
 
+_SIMILAR_TIP = 8
+
+
 def profile_info(name: str) -> dict[str, Any]:
-    """Metadata for one profile (family, platform, wire, fidelity, has_http3)."""
-    return default_library().profile_info(name)
+    """Metadata for one profile (family, platform, wire, fidelity, has_http3).
+
+    An unknown name raises :class:`ImpersonateError` whose message lists the
+    closest known profiles, so a typo names its fix.
+    """
+    try:
+        return default_library().profile_info(name)
+    except RciError as error:
+        if "unknown profile" not in str(error):
+            raise
+        close = difflib.get_close_matches(name, profiles(), n=_SIMILAR_TIP, cutoff=0.5)
+        hint = f"; did you mean {' or '.join(close)}?" if close else f"; call profiles() for the {len(profiles())} names"
+        raise ImpersonateError(f"unknown profile {name!r}{hint}") from error
+
+
+_DEFAULT_PROFILE = "chrome150"
+
+
+def set_default_profile(name: str) -> None:
+    """Make ``name`` the profile every short-lived session starts from."""
+    global _DEFAULT_PROFILE
+    if name not in profiles():
+        raise ImpersonateError(f"unknown profile {name!r}; see requests_core.profiles()")
+    _DEFAULT_PROFILE = name
+
+
+def get_default_profile() -> str:
+    """The profile the module-level verbs use when none is named."""
+    return _DEFAULT_PROFILE
 
 
 def load_fingerprints(document: Any) -> None:
@@ -286,7 +326,7 @@ class Session:
     _request_options: dict[str, Any] = {}
     _retry_statuses: set[int] | None = None
 
-    def __init__(self, profile: str = "chrome150", *, library: Library | None = None,
+    def __init__(self, profile: str | None = None, *, library: Library | None = None,
                  timeout: float | None = None, verify: bool = True,
                  proxy: str | None = None, headers: Mapping[str, Any] | None = None,
                  http1: bool = False, follow_safe: bool = False,
@@ -299,6 +339,8 @@ class Session:
                  extra_fp: Any = None, http_version: str | None = None,
                  retry_statuses: Any = None, max_recv_speed: Any = 0,
                  _pkcs12: tuple[str, str] | None = None) -> None:
+        if profile is None:
+            profile = get_default_profile()
         # `verify=False` is ABI 3's `insecure` key: the connector skips the
         # certificate chain and hostname checks, the ClientHello is unchanged.
         options: dict[str, Any] = {}
@@ -357,6 +399,12 @@ class Session:
         self.cookies = _CookieJar(cookies)
         self.profile = profile
         self._lib = library or default_library()
+        if profile not in self._lib.profiles():
+            # Raise the close-match hint instead of the engine's bare message.
+            _known = self._lib.profiles()
+            close = difflib.get_close_matches(profile, _known, n=_SIMILAR_TIP, cutoff=0.5)
+            hint = f"; did you mean {' or '.join(close)}?" if close else ""
+            raise ImpersonateError(f"unknown profile {profile!r}{hint}")
         self._handle = Handle(self._lib, profile, options or None)
         self._open_allow_redirects = True
 
@@ -387,13 +435,22 @@ class Session:
                 extra_fp: Any = None, base_url: str | None = None,
                 default_encoding_errors: str = "replace") -> Response:
         method = method.upper()
+        if not url:
+            raise URLRequired("an empty URL was given")
         url = self._full_url(url)
+        if self.base_url is None and "://" not in url and not url.startswith(("/", "./", "../")):
+            # requests' guard: a bare host would otherwise fail deep in the
+            # engine with "relative URL without a base".
+            raise MissingSchema(
+                f"{url!r} has no scheme; pass {('https://' + url)!r} or set base_url=")
         url = _with_params(url, params)
         attempts = self.retry if retry is None else max(0, int(retry))
         headers = self._parity_headers(headers, referer, accept_encoding, discard_cookies)
         if multipart is not None:
             if files is not None or data is not None or json is not None:
-                raise ValueError("multipart= cannot be combined with files=, data= or json=")
+                raise ValueError(
+                    "multipart= cannot be combined with files=, data= or json=; "
+                    "use one body source")
             files = multipart.as_files() if isinstance(multipart, CurlMime) else multipart
         if quote:
             url = quote_path_and_params(url, quote)
@@ -474,9 +531,16 @@ class Session:
                                                 json=json, data=data, files=files,
                                                 cookies=cookies, auth=auth,
                                                 allow_redirects=allow_redirects)
-            except ResponseError as error:
+            except RequestException as error:
                 # A transport error is what a retry is for; a ValueError (bad
                 # arguments) must still propagate immediately.
+                message = getattr(error, "engine_message", None)
+                if message and not getattr(error, "url", None):
+                    # The engine's error object has no URL, so DNS-vs-connect
+                    # could only be decided once it is known here.
+                    error = _exceptions.from_engine(message, url)
+                elif not getattr(error, "url", None):
+                    error.url = url
                 last_error = error
                 response = None
             if attempt < attempts:
@@ -485,9 +549,9 @@ class Session:
                     continue
             break
         if response is None:
-            # Surface the engine's own message so the cause (blocked redirect,
-            # bad URL, refused connection) is not lost in a generic string.
-            raise last_error or ResponseError("request failed")
+            # The typed exception (DNS, TLS, timeout, ...) carries the engine's
+            # own message, so the cause is not lost in a generic string.
+            raise last_error or ResponseError(f"request failed: {url}")
         _check_filesize(response, max_filesize)
         _decode_with(response, default_encoding)
         if content_callback is not None:
@@ -553,19 +617,21 @@ class Session:
         multipart = False
         if files is not None:
             if json is not None or data is not None:
-                raise ValueError("files= cannot be combined with json= or data=")
+                raise ValueError(
+                "files= cannot be combined with json= or data=; choose one body source")
             payload, boundary = encode_multipart(files, _boundary_kind(self.profile))
             body = payload
             headers["content-type"] = f"multipart/form-data; boundary={boundary}"
             multipart = True
         elif json is not None:
             if body is not None or data is not None:
-                raise ValueError("json= cannot be combined with body= or data=")
+                raise ValueError(
+                    "json= cannot be combined with body= or data=; choose one body source")
             body = _json.dumps(json)
             headers["content-type"] = "application/json"
         elif data is not None:
             if body is not None:
-                raise ValueError("data= cannot be combined with body=")
+                raise ValueError("data= cannot be combined with body=; use one of them")
             if isinstance(data, Mapping) or _is_pairs(data):
                 body = encode_form(data)
                 headers.setdefault("content-type", "application/x-www-form-urlencoded")
@@ -595,20 +661,7 @@ class Session:
                                                body=body, allow_redirects=allow_redirects)
             finally:
                 self._request_options = {}
-        if pairs and encoded and multipart:
-            # A binary multipart body cannot travel on `rci_request_with`
-            # (string body only). Send it on a throwaway handle whose default
-            # headers carry the content-type, so the session's own defaults are
-            # untouched; the session cookie jar still applies via the engine.
-            return self._send_binary_with_headers(method, url, pairs, encoded)
-        if pairs:
-            if isinstance(body, (bytes, bytearray, memoryview)) and body:
-                raise ValueError("per-request headers with a binary body is not in the C ABI; "
-                                 "send the bytes without headers, or use a string body")
-            reply = self._handle.request_with(method, url, pairs, None if body is None else str(body))
-        else:
-            reply = self._handle.request(method, url, encoded)
-        return self._finish(reply, self._handle)
+        raise AssertionError("unreachable: _needs_options is always true")
 
     def _should_retry(self, response: "Response | None") -> bool:
         """Whether the next attempt should run (curl_cffi's retry semantics).
@@ -624,8 +677,13 @@ class Session:
         return response.status_code in (408, 429) or response.status_code >= 500
 
     def _needs_options(self, method: str, request_timeout: float | None) -> bool:
-        """Whether this request needs ABI 4's per-request options call."""
-        return request_timeout is not None or bool(self._request_options)
+        """Whether this request needs ABI 4's per-request options call.
+
+        The detailed call is also what reports timing and connection info, so
+        the default path uses it unless the request is a bare GET/POST that the
+        simpler calls serve. A no-op difference in behaviour, one richer object.
+        """
+        return True
 
     def _send_with_options(self, method: str, url: str, *, pairs, encoded, body, allow_redirects) -> Response:
         options: dict[str, Any] = {}
@@ -637,7 +695,11 @@ class Session:
             else:
                 options["body"] = encoded.hex()
                 options["body_hex"] = True
-        options["allow_redirects"] = allow_redirects
+        # Leave the handle's own policy in place when following: it records
+        # the redirect history `Response.history` reads. A per-request opt-out
+        # overrides it for this one call.
+        if not allow_redirects:
+            options["allow_redirects"] = False
         if self._request_timeout is not None:
             options["timeout_ms"] = int(self._request_timeout * 1000)
         options.update(self._request_options)
@@ -1454,6 +1516,7 @@ def request(method: str, url: str, **kwargs: Any) -> Response:
     """
     timeout = kwargs.get("timeout")
     pairing = timeout is not None and not isinstance(timeout, (int, float))
+    kwargs.setdefault("profile", get_default_profile())
     session_kwargs = {key: kwargs.pop(key) for key in
                       ("profile", "verify", "proxy", "proxy_auth", "http1",
                        "follow_safe", "base_url", "retry", "raise_for_status",

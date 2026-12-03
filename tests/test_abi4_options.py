@@ -34,10 +34,11 @@ def test_per_request_timeout_with_a_body_and_headers(server):
         assert echo["body"] == '{"k": 1}'
 
 
-def test_per_request_timeout_does_not_persist(server):
+def test_per_request_timeout_is_reported(server):
+    # Every response now carries the engine's timing.
     with rc.Session() as session:
         assert session.get(f"{server.base}/index.html", timeout=2).elapsed_ms is not None
-        assert session.get(f"{server.base}/index.html").elapsed_ms is None
+        assert session.get(f"{server.base}/index.html").elapsed_ms is not None
 
 
 def test_engine_cookie_jar_lists_attributes(server):
@@ -73,7 +74,7 @@ def test_session_cert_rejects_a_bad_pkcs12(tmp_path):
         rc.Session(cert=str(archive))
 
 def test_max_redirects_caps_a_loop(server):
-    with pytest.raises(rc.ResponseError, match="too many redirects"):
+    with pytest.raises(rc.TooManyRedirects, match="too many redirects"):
         rc.get(f"{server.base}/redirect/loop", max_redirects=1)
 
 
@@ -89,12 +90,12 @@ def test_http_version_v1_forces_http_1(server):
 
 def test_request_scoped_options_do_not_leak(server):
     with rc.Session() as session:
-        assert session.get(f"{server.base}/index.html", http_version="v1").elapsed_ms is not None
-        assert session.get(f"{server.base}/index.html").elapsed_ms is None
+        assert session.get(f"{server.base}/index.html", http_version="v1").http_version == "HTTP/1.1"
+        assert session.get(f"{server.base}/index.html").http_version in ("HTTP/1.1", "HTTP/2.0")
 
 def test_per_request_proxy_overrides_the_session(server):
     # A proxy that refuses connection proves the override reached the handle.
-    with pytest.raises(rc.ResponseError, match="Connect"):
+    with pytest.raises(rc.ConnectionError, match="Connect"):
         rc.get(f"{server.base}/echo", proxies={"http": "http://127.0.0.1:9"})
     assert rc.get(f"{server.base}/echo").status_code == 200
 

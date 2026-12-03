@@ -49,8 +49,10 @@ _PLATFORM_TRIPLES = {
 }
 
 
-class RciError(RuntimeError):
-    """An operation the C ABI reported as ``{"error": "..."}``."""
+from ._exceptions import RciError as _RciError
+
+
+RciError = _RciError
 
 
 def manifest_path() -> str:

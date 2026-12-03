@@ -145,7 +145,7 @@ def test_session_terminate_stops_an_in_flight_request():
     def worker():
         try:
             session.get("http://10.255.255.1:81/never", timeout=30)
-        except rc.ResponseError as error:
+        except rc.TerminatedError as error:
             done["error"] = str(error)
 
     thread = threading.Thread(target=worker)
@@ -167,7 +167,7 @@ def test_reset_terminate_allows_requests_again(server):
         assert session.get(f"{server.base}/index.html").status_code == 200
         # And left set, every request reports it.
         session.terminate()
-        with pytest.raises(rc.ResponseError, match="terminated"):
+        with pytest.raises(rc.TerminatedError, match="terminated"):
             session.get(f"{server.base}/index.html")
         session.reset_terminate()
 

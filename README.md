@@ -129,6 +129,40 @@ Form encoding, multipart, Basic auth and cookies are assembled in Python
 (`requests_core/_encode.py`), the way curl_cffi does it, so they work without
 a wider ABI.
 
+## Command line
+
+```bash
+python -m requests_core https://tls.peet.ws/api/all
+python -m requests_core -X POST -H 'Content-Type: application/json' -d '{"a":1}' https://httpbin.org/post
+python -m requests_core --json -v https://tls.peet.ws/api/all
+python -m requests_core --profiles | head
+python -m requests_core --profile-info firefox155
+python -m requests_core -k --timeout 5 https://self-signed.badssl.com/
+```
+
+`curl-core` is installed as a console script too. A failed request exits 1 with
+the typed error on stderr; `-v` prints the HTTP version, timing, peer address
+and body/header sizes.
+
+## Errors
+
+Errors are typed and carry curl's error code, like curl_cffi:
+
+| situation | class | `.code` |
+|---|---|---|
+| refused / reset connection | `ConnectionError` | 7 |
+| unresolvable host | `DNSError` | 6 |
+| timeout | `Timeout` | 28 |
+| certificate / handshake | `SSLError` | 35 / 60 |
+| redirect limit | `TooManyRedirects` | 47 |
+| bare host, no scheme | `MissingSchema` | 3 |
+| unsupported scheme | `InvalidSchema` | 1 |
+| stopped by `Session.terminate()` | `TerminatedError` | 42 |
+| unknown profile | `ImpersonateError` (with close matches listed) | — |
+
+Every one subclasses `RequestException`, which subclasses the package's
+original `RciError`, so an existing `except RciError` keeps working.
+
 ## How the native library is loaded
 
 Each OS's own dynamic linker, through the standard library — not a subprocess

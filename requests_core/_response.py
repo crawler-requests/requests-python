@@ -76,7 +76,8 @@ class Response:
 
     def __init__(self, reply: dict[str, Any]) -> None:
         if "error" in reply:
-            raise ResponseError(str(reply["error"]))
+            from ._exceptions import from_engine
+            raise from_engine(str(reply["error"]), reply.get("url"))
         self.url: str = reply.get("url", "")
         self.status_code: int = int(reply.get("status", 0))
         self.http_version: str = reply.get("version", "")
@@ -212,7 +213,13 @@ class Response:
         return _split_lines(self.iter_content(chunk_size, decode_unicode), delimiter, decode_unicode)
 
     def json(self, **kwargs: Any) -> Any:
-        return _json.loads(self.text, **kwargs)
+        """Parse the body as JSON; a bad body raises :class:`JSONDecodeError`."""
+        from ._exceptions import JSONDecodeError
+
+        try:
+            return _json.loads(self.text, **kwargs)
+        except _json.JSONDecodeError as error:
+            raise JSONDecodeError(str(error)) from error
 
     def markdown(self) -> str:
         """The body as Markdown, when ``markdownify`` and ``readability`` are installed."""
@@ -266,6 +273,35 @@ class Response:
 
     def __exit__(self, *_exc: Any) -> None:
         self.close()
+
+    def info(self) -> dict[str, Any]:
+        """The useful diagnostics as one dict (what ``-v`` prints in the CLI)."""
+        return {
+            "status": self.status_code,
+            "reason": self.reason,
+            "http_version": self.http_version,
+            "url": self.url,
+            "redirect_count": self.redirect_count,
+            "elapsed_ms": self.elapsed_ms,
+            "primary_ip": self.primary_ip,
+            "primary_port": self.primary_port,
+            "download_size": self.download_size,
+            "upload_size": self.upload_size,
+            "header_size": self.header_size,
+        }
+
+    def show(self) -> "Response":
+        """Print a short status block to stdout and return ``self``.
+
+        ``resp = requests_core.get(url).show()`` is the interactive one-liner:
+        the status line, the timing, the peer address and the body length, then
+        the body itself.
+        """
+        print(f"{self.http_version} {self.status_code} {self.reason}  "
+              f"({self.elapsed_ms} ms, {self.primary_ip}:{self.primary_port}, "
+              f"{self.download_size} B)")
+        print(self.text if self._body_is_text else self.content)
+        return self
 
     def __repr__(self) -> str:
         return f"<Response [{self.status_code}]>"
