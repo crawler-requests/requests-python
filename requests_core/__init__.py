@@ -1138,6 +1138,14 @@ class Session:
             # curl_cffi's `redirect_url` is the final URL the chain landed on.
             response.redirect_url = response.url
         response.redirect_count = max(response.redirect_count, len(response.history))
+        # curl_cffi keeps the last few responses' request/response info on the
+        # session; the engine reports it per response, so it is recorded here.
+        entry = {"url": response.url, "status": response.status_code,
+                 "headers": dict(response.headers)}
+        self.curl_infos.append(entry)
+        if len(self.curl_infos) > 64:
+            del self.curl_infos[:-64]
+        response.infos = {"request_size": response.request_size}
         return response
 
     def _full_url(self, url: str) -> str:

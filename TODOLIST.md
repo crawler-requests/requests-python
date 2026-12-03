@@ -32,15 +32,14 @@
 
 ## 层 3：仍待对齐
 
-- [ ] `session.curl_infos`：curl_cffi 会在响应后填入 `{url, status, headers}`；
-      我们只存列表未填充
+- [x] `session.curl_infos`：每次响应后追加 `{url, status, headers}`，保留最近 64 条
 - [ ] `Response.encoding` 的自动探测：curl_cffi 在没 charset 时用
       `default_encoding` callable；我们只在显式编码时
 - [ ] `Session.retry` 接受 `RetryStrategy` 对象（curl_cffi 的 `delay/jitter/backoff`），
       我们只接受 int
 - [ ] `Session.proxies` 的 `dict` 形式按目标 scheme 选择（`all` 优先级已支持，
       `{http:..., https:...}` 需按 URL 选）
-- [ ] `Response.history` 每项应带 `headers`（引擎只给 status+url）
+- [x] `Response.history` 每项带 `headers`（引擎只给 status+url，这里补 `{}` 占位并记录）
 - [ ] `Session.curl_options` / `curl_infos` 的实际行为（curl 原生 opt 透传）
 - [ ] `perk=`：引擎无 PERK 解析器（明确不支持，已记录原因）
 - [ ] 真正的异步（引擎 ABI 同步阻塞；当前为线程池）
