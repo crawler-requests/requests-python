@@ -357,3 +357,22 @@ def test_not_set_matches_curl_cffi_utils():
     assert repr(rc.NOT_SET) == repr(their_utils.NOT_SET)
     assert rc.utils.NOT_SET is rc.NOT_SET
     assert rc.NOT_SET is not None
+
+
+def test_submodules_match_curl_cffi():
+    """`from requests_core.session import Session` must work, as curl_cffi's."""
+    import importlib
+
+    names = ["cookies", "session", "headers", "models", "utils", "exceptions",
+             "errors", "websockets", "impersonate"]
+    missing = [name for name in names if importlib.util.find_spec(f"requests_core.{name}") is None]
+    assert missing == [], missing
+
+    from requests_core.cookies import Cookies
+    from requests_core.errors import RequestException
+    from requests_core.headers import Headers
+    from requests_core.models import Response
+    from requests_core.session import Session
+    assert Cookies is rc.Cookies and Session is rc.Session
+    assert Headers is rc.Headers and Response is rc.Response
+    assert RequestException is rc.RequestException
