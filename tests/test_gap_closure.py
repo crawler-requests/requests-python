@@ -817,3 +817,14 @@ def test_data_bytesio_is_read_and_keeps_curl_s_form_type(server):
     echo = rc.post(f"{server.base}/echo", data=io.BytesIO(b"raw")).json()
     assert echo["body"] == "raw"
     assert echo["headers"]["content-type"] == "application/x-www-form-urlencoded"
+
+
+def test_a_none_header_value_removes_the_preset_header(server):
+    """curl_cffi's `headers={"Accept": None}` drops that header."""
+    echo = rc.get(f"{server.base}/echo", impersonate="chrome146",
+                  headers={"accept": None}).json()["headers"]
+    assert "accept" not in echo
+    # A non-None value still replaces; a normal head is in the map.
+    echo = rc.get(f"{server.base}/echo", impersonate="chrome146",
+                  headers={"accept": "text/x"}).json()["headers"]
+    assert echo["accept"] == "text/x"

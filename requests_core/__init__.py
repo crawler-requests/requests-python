@@ -255,9 +255,15 @@ def _header_pairs(headers: Mapping[str, Any] | Iterable[Sequence[str]] | None) -
     items = headers.items() if isinstance(headers, Mapping) else headers
     pairs = []
     for name, value in items:
-        text_name, text_value = str(name), str(value)
+        text_name = str(name)
         if not text_name or any(char in text_name for char in _BAD_HEADER_CHARS):
             raise InvalidHeader(f"invalid header name {text_name!r}")
+        if value is None:
+            # curl_cffi's `headers={"Accept": None}`: the engine reads a null
+            # value as "remove this (usually preset-supplied) header".
+            pairs.append([text_name, None])
+            continue
+        text_value = str(value)
         if any(char in text_value for char in _BAD_HEADER_CHARS):
             raise InvalidHeader(f"header {text_name!r} has a newline or NUL in its value")
         pairs.append([text_name, text_value])
