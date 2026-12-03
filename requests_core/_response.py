@@ -129,6 +129,8 @@ class Response:
         self.local_port: int = int(reply.get("local_port") or 0)
         self.redirect_count: int = int(reply.get("redirect_count") or 0)
         self.redirect_url: str = reply.get("redirect_url") or ""
+        # curl_cffi's `cache=` is a session option and the engine flags a hit.
+        self.cached: bool = bool(reply.get("cached", False))
         self.history: list[dict[str, Any]] = []
         self.infos: dict[str, Any] = {}
         self.default_encoding: Any = "utf-8"
@@ -137,7 +139,10 @@ class Response:
         # curl_cffi keeps `elapsed` as a plain timedelta attribute, and
         # `request_size`/`response_size` are set from curl's infos.
         self.elapsed: _timedelta = _timedelta(milliseconds=self.elapsed_ms or 0)
-        self.request_size = int(self.infos.get("request_size") or 0)
+        # curl's request_size: the request head plus its body, as the engine's
+        # top-level key reports it (the `infos` map only has what a caller asked
+        # for by CURLINFO code).
+        self.request_size = int(reply.get("request_size") or 0)
         self.response_size = self.download_size + self.header_size
 
     # -- requests/curl_cffi-compatible surface ------------------------------

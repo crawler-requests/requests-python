@@ -141,6 +141,16 @@ def test_akamai_sets_the_http2_shape():
         assert session.options()["akamai"] == akamai
 
 
-def test_perk_is_rejected_with_a_reason():
-    with pytest.raises(ValueError, match="perk"):
+def test_perk_reaches_the_handle():
+    # curl_cffi's perk = HTTP/3 SETTINGS | pseudo order | QUIC parameters;
+    # the engine expands it into the three keys it stands for.
+    with rc.Session(perk="1:65536;2:0|m,a,s,p|ff00") as session:
+        options = session.options()
+        assert options["http3_settings"] == "1:65536;2:0"
+        assert options["http3_pseudo_order"] == "masp"
+        assert options["quic_transport_parameters"] == "ff00"
+
+
+def test_a_malformed_perk_names_its_shape():
+    with pytest.raises(rc.RciError, match="settings|header_order"):
         rc.Session(perk="1:65536")

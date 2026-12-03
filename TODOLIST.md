@@ -86,26 +86,47 @@
 - [x] 错误分类（DNS/TLS/超时/重定向/协议）+ `advice()`
 - [x] `perk=`：明确抛 `ValueError`（引擎无 PERK 解析器）
 
-## 层 3：只差引擎 ABI 的部分（本仓库内做到最接近）
+## 层 3：已通过扩 ABI 补齐（引擎 ABI 5，2026-12-03）
 
-- [~] **真异步**：引擎 ABI 是同步阻塞契约，`AsyncSession` 用线程池
-      （`max_clients` 有界）。真正的 `curl_multi` 等价要扩 ABI。
-- [~] **`iter_content` 边收边用**：ABI 3 的 chunk 回调是通的，`stream=True`
+- [x] **真异步**：引擎新增 `rci_request_start` / `rci_request_poll` /
+      `rci_request_job_free`（ABI 5）。请求跑在库自己的线程上，`AsyncSession`
+      从事件循环轮询 job，**不再占用线程池**；job 持有所属句柄的引用计数，
+      调用方中途 `close()` 也不会把 handle 从工作线程底下抽走。
+      `AsyncSession(max_clients=)` 的线程池只作为无法走 job 的路径（流式、
+      重试循环、逐请求重建句柄）的兜底。
+- [x] `perk=`：引擎 ABI 4 本来就能解析，之前是 Python 层误报「引擎没有解析器」，
+      现已接上（句柄级与逐请求都可用）。
+- [x] `curl_options=`：不再「接受无效果」，按 curl 数值下发；句柄级与逐请求都可用。
+- [x] `debug=True`：引擎的 trace 按 curl_cffi 的前缀写到 stderr。
+- [x] `curl_infos=`：按 CURLINFO 码（成员或名字）取回，填进 `Response.infos`。
+- [x] `cache=`：会话级缓存，重复 GET 命中时 `Response.cached` 为 True。
+- [x] `dns=` / `doh_url=`：句柄级与逐请求（引擎为后者派生客户端）。
+- [x] `Response.history`：改由引擎逐响应切片的 `history` 提供
+      （引擎侧原来只在 `rci_request` 装了记录型 follow 策略，
+      `rci_request_with_options` 根本没装，已补齐）。
+- [x] `impersonate="name"`：逐请求走引擎的 `impersonate` 选项，
+      不再重建 handle（`name:no` 的「不发预设默认头」也修好了）。
+- [x] `cookies=` 传 `CookieJar` 时按目标 URL 过滤域/路径/secure，
+      不再把别的域的 cookie 发出去。
+- [x] `data=` 接受 `BytesIO`（curl_cffi 的同一形状）。
+
+## 层 4：明确不做（附原因）
+
+- [~] **`iter_content` 边到边迭代**：ABI 3 的 chunk 回调是通的，`stream=True`
       确实逐块收；但 curl_cffi 的 `Response` 形状要求完整 body，要做到
       「边到边迭代」得把数据源换成回调队列，会破坏同形 API。
-- [~] `Response.history`：curl_cffi 的 `history` 目前恒为空列表（它自己的
-      `_parse_response` 有 `TODO: history urls`）；本包按 `status_code`/`url`/
-      `headers` 填，属于超出对齐。
+- [~] `Response.history`：curl_cffi 自己的 `history` 恒为空列表
+      （`_parse_response` 里是 `TODO: history urls`）；本包填真实 hop，属于超出对齐。
 - [~] `thread="gevent"/"eventlet"`：接受并 warning（引擎调用本身已阻塞，
       换线程池没有收益）。
-- [~] `curl_options=`：接受并 warning（ABI 没有裸 libcurl 选项透传口）。
-- [~] `perk=`：引擎没有 PERK 解析器，抛 ValueError。
 - [~] `http_version="v3"` 的「h3 失败后回落 h2/h1」：引擎的请求级 h3 选项只
-      有严格模式，已发 warning 说明。
+      有严格模式，已发 warning 说明（`v3only` 是真严格模式，可用）。
+- [~] `rci_request_upload`（流式读回调上传）：引擎有，但 curl_cffi 0.15 的
+      `data=` 也只接受 `BytesIO`（一次性读全量），没有对应场景，暂不接。
 
 ## 验证
 
 ```bash
-python3 -m pytest -q          # 317 passed, 78 skipped（联网用例默认跳过）
+python3 -m pytest -q          # 341 passed, 78 skipped（联网用例默认跳过）
 python3 scripts/api_audit.py  # ABI 函数 / Python 公开面逐项对照
 ```

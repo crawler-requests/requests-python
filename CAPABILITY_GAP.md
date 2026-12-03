@@ -32,7 +32,7 @@
 | 自定义 `perk` | **native** | ❌ 引擎没有 PERK 解析器 | 不追 |
 | `extra_fp`（TLS 覆盖细节） | **native** | ✅ 对象或 dict 折成句柄键 | 无 |
 | 流式 `stream` / `iter_content` / `iter_lines` | **native**（ABI 3 `rci_request_stream` 逐块回调） | ✅ `stream=True` 已实现 | 无 |
-| 异步 `AsyncSession` | native 事件循环 + Python 线程池 | ⚠️ 已实现（有界线程池，不是真正的非阻塞） | 要真异步需 ABI 提供 `curl_multi` 等价物 |
+| 异步 `AsyncSession` | **native**（ABI 5 `rci_request_start/poll`） | ✅ 已实现：请求跑在库线程上，事件循环轮询，不再占线程池 | 无 |
 | WebSocket | **native**（ABI 3 四个 ws 函数） | ✅ `session.websocket()` 已实现 | 无 |
 | HTTP/3 完整 `v3` | native（引擎有 h3） | ⚠️ `http_version='v3'/'v3only'` 走请求级 h3（本机 UDP 不可达，未验证成功）；`v3` 无回落开关 | 扩 ABI 的 h3 回落 |
 | `CacheBackend` 缓存 | 请求级（可选） | ❌ | 纯 Python（curl_cffi 也未实现，非本期目标） |
@@ -106,8 +106,11 @@ native 层的真异步/真流式（见文末）。
 - **纯 Python 待抄**：可选 `CacheBackend`、CLI。
 - **ABI 3 已落地（只加不改，22 个函数）**：`insecure`（verify=False）、`rci_request_stream`（流式回调）、
   `rci_websocket_open/send/recv/close`。这些在引擎里本来就有，ABI 3 补上了导出。
-- **仍缺的 native 项**：真正的非阻塞/异步 ABI（异步目前靠有界线程池包同步调用，
-  多线程共用一个 handle 是被禁止的）、`perk` 的 PERK 解析器、h3 的回落开关。
+- **native 已补齐（2026-12-03 第三轮，ABI 5）**：`rci_request_start` /
+  `rci_request_poll` / `rci_request_job_free` —— 真异步；顺带修了引擎两处
+  （`rci_request_with_options` 没装记录型 follow 策略、逐请求 `impersonate`
+  派生客户端时丢了 `base_headers`）。
+- **仍缺的 native 项**：h3 的回落开关。
 
 > 一句话：你判断对了一半——大量请求级能力确实是 Python 抄来就行；但「verify=False、自定义 JA3、流式、WebSocket、异步」
 > 是 native 没导出的能力，Python 层抄不动，必须扩 ABI。先做纯 Python 那批，再动 ABI 3。

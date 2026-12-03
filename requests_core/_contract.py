@@ -45,7 +45,9 @@ _PARAM_TYPES = {
     "const void *": ctypes.c_void_p,
     "void *": ctypes.c_void_p,
     "RciClient *": ctypes.c_void_p,
+    "RciRequestJob *": ctypes.c_void_p,
     "RciHeadCallback": ctypes.c_void_p,
+    "RciReadCallback": ctypes.c_void_p,
     "RciChunkCallback": ctypes.c_void_p,
 }
 
@@ -60,6 +62,7 @@ _RETURN_TYPES = {
     "const char *": ctypes.c_char_p,
     "char *": ctypes.c_void_p,
     "RciClient *": ctypes.c_void_p,
+    "RciRequestJob *": ctypes.c_void_p,
 }
 
 

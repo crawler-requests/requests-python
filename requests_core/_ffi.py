@@ -2,10 +2,12 @@
 
 The native library ships under ``requests_core/native/<platform>/`` and the
 ctypes signatures are read from ``rci.h`` next to it, never typed by hand.
-This layer only wraps the 20 ABI functions; the public, requests-shaped API
+This layer only wraps the ABI functions; the public, requests-shaped API
 lives in :mod:`requests_core`.
 
-ABI 3 adds ``rci_request_stream`` (a per-chunk callback instead of one JSON
+ABI 5 adds ``rci_request_start``/``rci_request_poll``/``rci_request_job_free``
+(a request on the library's own thread, so an asyncio event loop is never
+blocked). ABI 3 adds ``rci_request_stream`` (a per-chunk callback instead of one JSON
 document), ``rci_websocket_open``/``rci_websocket_send`` and
 ``rci_websocket_recv``/``rci_websocket_close``. ABI 3 keeps every ABI 2
 signature, so a library built for either version loads.
@@ -32,7 +34,7 @@ import sys
 import warnings
 from typing import Any, Callable, Iterator, Sequence
 
-ABI_VERSION = 4
+ABI_VERSION = 5
 
 # One response buffer chunk handed to the streaming callback. 64 KiB matches
 # the engine's own read size, so a large body makes one ctypes call per 64 KiB
@@ -227,7 +229,8 @@ def _argument_type(spelling: str) -> Any:
     spelling = " ".join(spelling.split())
     if spelling in _CTYPES:
         return _CTYPES[spelling]
-    if spelling.startswith("RciHeadCallback") or spelling.startswith("RciChunkCallback"):
+    if (spelling.startswith("RciHeadCallback") or spelling.startswith("RciChunkCallback")
+            or spelling.startswith("RciReadCallback")):
         return _FUNCTION_POINTER
     if spelling.startswith("const ") and spelling.endswith(" *"):
         if spelling[len("const "): -2].strip() == "char":
@@ -289,6 +292,14 @@ _BUILTIN_SIGNATURES = {
     "rci_client_options": (ctypes.c_void_p, [ctypes.c_void_p], True),
     "rci_client_terminate": (ctypes.c_void_p, [ctypes.c_void_p], True),
     "rci_client_reset_terminate": (ctypes.c_void_p, [ctypes.c_void_p], True),
+    # ABI 5: a request that runs off the calling thread.
+    "rci_request_start": (ctypes.c_void_p,
+                          [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p], False),
+    "rci_request_upload": (ctypes.c_void_p,
+                           [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p,
+                            ctypes.c_void_p, ctypes.c_void_p], True),
+    "rci_request_poll": (ctypes.c_void_p, [ctypes.c_void_p], True),
+    "rci_request_job_free": (None, [ctypes.c_void_p], False),
     # ABI 3: streaming and WebSocket.
     "rci_request_stream": (ctypes.c_void_p,
                            [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p,
@@ -529,6 +540,23 @@ class Handle:
             self._handle, method.encode(), url.encode(), payload.encode() if payload is not None else None))
         return reply
 
+    # -- ABI 5: a request off the calling thread ---------------------------
+    def start_request(self, method: str, url: str, options: dict[str, Any] | None = None) -> "RequestJob":
+        """Start a request on the library's own thread and return a pollable job.
+
+        The event loop of a Python ``asyncio`` caller can poll
+        :meth:`RequestJob.poll` without blocking, which is what the synchronous
+        calls cannot offer.
+        """
+        self._check()
+        payload = json.dumps(options) if options is not None else None
+        pointer = self._lib.dll.rci_request_start(
+            self._handle, method.encode(), url.encode(),
+            payload.encode() if payload is not None else None)
+        if not pointer:
+            raise RciError(self._lib.last_error())
+        return RequestJob(self._lib, pointer)
+
     def terminate(self) -> None:
         """Stop a request that is in flight on another thread (ABI 4).
 
@@ -614,6 +642,39 @@ class Handle:
 
     def __exit__(self, *_exc: Any) -> None:
         self.close()
+
+
+class RequestJob:
+    """One request running on the library's thread (ABI 5).
+
+    :meth:`poll` returns None while it runs and the response JSON once it
+    finished; :meth:`free` releases the job (a still-running request finishes
+    in the background and its result is dropped).
+    """
+
+    def __init__(self, library: "Library", pointer: int) -> None:
+        self._lib = library
+        self._pointer: int | None = pointer
+
+    def poll(self) -> dict[str, Any] | None:
+        """The finished response, or None while the request still runs."""
+        if self._pointer is None:
+            raise RciError("the request job is freed")
+        reply = self._lib.dll.rci_request_poll(self._pointer)
+        if not reply:
+            return None
+        return self._lib._take(reply)
+
+    def free(self) -> None:
+        if self._pointer is not None:
+            self._lib.dll.rci_request_job_free(self._pointer)
+            self._pointer = None
+
+    def __enter__(self) -> "RequestJob":
+        return self
+
+    def __exit__(self, *_exc: Any) -> None:
+        self.free()
 
 
 # ---------------------------------------------------------------------------

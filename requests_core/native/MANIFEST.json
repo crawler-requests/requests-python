@@ -1,7 +1,7 @@
 {
   "upstream": "https://github.com/crawler-requests/rust-curl-impersonate",
-  "tag": "v0.5.0",
-  "abi_version": 4,
+  "tag": "local-build",
+  "abi_version": 5,
   "artifact_prefix": "rust-curl-impersonate-ffi",
   "files": [
     {
@@ -66,13 +66,13 @@
     },
     {
       "path": "x86_64-unknown-linux-gnu/librust_curl_impersonate_ffi.so",
-      "sha256": "38ed37b3d7ffe8660787a553b6cf40e3a59b2bd73ae08773380b781258eaf591",
-      "bytes": 11265024
+      "sha256": "963b46fcc321caad3d9e6245744243700cced2ce4792759b3e1618f891ece317",
+      "bytes": 14045760
     },
     {
       "path": "x86_64-unknown-linux-gnu/rci.h",
-      "sha256": "3195737db9cbfeee4e2ea43e091b71e73edd6ce9c71b09ae1c698196ad05cddf",
-      "bytes": 19289
+      "sha256": "6033447efcce4a84e71cb3ea570a7e941bc3d9ffcd8713b046d4bfefbd638a34",
+      "bytes": 34211
     },
     {
       "path": "x86_64-unknown-linux-musl/librust_curl_impersonate_ffi.so",
@@ -86,13 +86,13 @@
     },
     {
       "path": "abi-lock.json",
-      "sha256": "5ecb33514e17703318d3df97f1784967cf45457bca32bc61de594cd22f11671e",
-      "bytes": 4812
+      "sha256": "968d8b092f0420637e2cd02e5074b17c0bd6a23268d1d5ec40bf5cd24fb28525",
+      "bytes": 5643
     },
     {
       "path": "abi-shapes.json",
-      "sha256": "7dad66b80ecef804fb4da894fac3ce58912bd813b62709bd377cd1231daff4cc",
-      "bytes": 2116
+      "sha256": "b3832b89901935f21271a4494c5166105be3b114f7bab434c6db133b470632b3",
+      "bytes": 3888
     }
   ],
   "notes": "regenerate with scripts/native_versions.py refresh; do not edit by hand"

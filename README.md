@@ -138,6 +138,11 @@ certificate for mTLS, curl's `CURLOPT_SSLCERT`/`CURLOPT_SSLKEY`.
   `raw` as `[(bytes, bytes)]`).
 - `CurlOpt`, `CurlInfo`, `CurlECode`, `CurlHttpVersion`, `CurlSslVersion`,
   `CurlFollow` and `CurlMOpt` are exported with libcurl's numeric values.
+- `curl_options={CurlOpt.USERAGENT: ...}`, `debug=True` (the trace on stderr),
+  `curl_infos=[CurlInfo.RESPONSE_CODE]` (`Response.infos`), `cache=`, `dns=`,
+  `doh_url=` and `perk=` go through to the engine; `AsyncSession` runs each
+  request on the engine's own thread (ABI 5), so an event loop is never
+  blocked.
 
 Form encoding, multipart, Basic auth and cookies are assembled in Python
 (`requests_core/_encode.py`), the way curl_cffi does it, so they work without

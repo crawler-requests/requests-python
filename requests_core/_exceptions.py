@@ -181,6 +181,7 @@ _CURL_CODES = {
     "too many redirects": (47, TooManyRedirects),
     "redirect": (47, TooManyRedirects),
     "relative url without a base": (3, InvalidURL),
+    "unsupported scheme": (1, InvalidSchema),
     "uri scheme is not allowed": (1, InvalidSchema),
     "builder error for uri": (3, InvalidURL),
     "terminated": (42, TerminatedError),

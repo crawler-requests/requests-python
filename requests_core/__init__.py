@@ -18,7 +18,9 @@ there is no subprocess and no libcurl lookup.
 from __future__ import annotations
 
 import difflib
+import io
 import json as _json
+import sys
 from contextlib import asynccontextmanager, contextmanager
 import warnings
 import os
@@ -216,6 +218,9 @@ def _response_limit(value: Any) -> int | None:
 def _encode_body(body: Any) -> bytes | None:
     if body is None:
         return None
+    if isinstance(body, io.IOBase):
+        # curl_cffi's `data=` accepts a BytesIO and reads it whole.
+        return body.read()
     if isinstance(body, bytes):
         return body
     if isinstance(body, bytearray):
@@ -257,20 +262,54 @@ def _header_pairs(headers: Mapping[str, Any] | Iterable[Sequence[str]] | None) -
     return pairs
 
 
-def _cookie_pairs(source: Any) -> dict[str, str]:
-    """Flatten any ``cookies=`` shape to a name -> value dict."""
+def _cookie_pairs(source: Any, url: str | None = None) -> dict[str, str]:
+    """Flatten a ``cookies=`` shape to the name -> value pairs to send.
+
+    A jar with per-cookie domain/path attributes is scoped to ``url`` the way
+    a browser's jar applies them, so a cookie stored for another host or path
+    is not sent to this one. (Passing the whole jar through would also send the
+    engine's own session cookies a second time, since the seeded jar is merged
+    over the handle's.)
+    """
     if source is None:
         return {}
     if isinstance(source, _cookies.Cookies):
-        return source.get_dict()
+        source = source.jar
     if isinstance(source, CookieJar):
-        return {cookie.name: cookie.value for cookie in source}
+        return _jar_cookies_for(source, url)
     if isinstance(source, dict):
         return {str(name): str(value) for name, value in source.items()}
     try:
         return {str(name): str(value) for name, value in source.items()}
     except AttributeError:
         return {str(name): str(value) for name, value in source}
+
+
+def _jar_cookies_for(jar: Any, url: str | None) -> dict[str, str]:
+    """The jar's cookies that apply to ``url`` (all of them when no URL is known).
+
+    Judged by the same rules ``http.cookiejar`` uses for a request: domain
+    matching, path prefixes and the secure flag.
+    """
+    if url is None:
+        return {cookie.name: cookie.value for cookie in jar}
+    from urllib.parse import urlsplit
+
+    parts = urlsplit(url)
+    host = (parts.hostname or "").lower()
+    path = parts.path or "/"
+    secure = parts.scheme == "https"
+    picked: dict[str, str] = {}
+    for cookie in jar:
+        domain = (cookie.domain or "").lstrip(".").lower()
+        if domain and not (host == domain or host.endswith("." + domain)):
+            continue
+        if cookie.path and not path.startswith(cookie.path):
+            continue
+        if cookie.secure and not secure:
+            continue
+        picked[cookie.name] = cookie.value
+    return picked
 
 
 def _decode_with(response: "Response", encoding: Any) -> None:
@@ -304,18 +343,29 @@ def _check_filesize(response: "Response", limit: int | None) -> None:
         "(max_filesize)")
 
 
-def _redirect_history(lines: list[str]) -> list[dict[str, Any]]:
-    """The engine's ``"<status>\t<url>"`` redirect lines as curl_cffi's history dicts."""
-    entries: list[dict[str, Any]] = []
+def _redirect_history(entries: Any, lines: list[str] = ()) -> list[dict[str, Any]]:
+    """This response's hops, as curl_cffi's ``history`` dicts.
+
+    The engine reports them already sliced per response (``{"status","url"}``
+    objects); the activity lines ``"<status>\t<url>"`` are the fallback for a
+    reply that did not carry the structured form. Either way each entry is
+    ``{"status_code", "url", "headers"}`` -- curl_cffi leaves ``headers`` as the
+    only field a hop could not supply, so it is ``{}`` here too.
+    """
+    out: list[dict[str, Any]] = []
+    for entry in entries or []:
+        out.append({"status_code": int(entry.get("status", entry.get("status_code", 0)) or 0),
+                    "url": entry.get("url", ""),
+                    "headers": dict(entry.get("headers") or {})})
+    if out:
+        return out
     for line in lines:
         status, _, url = line.partition("\t")
         if not url:
             continue
-        code = int(status) if status.isdigit() else 0
-        if not status.isdigit():
-            url = line
-        entries.append({"status_code": code, "url": url, "headers": {}})
-    return entries
+        out.append({"status_code": int(status) if status.isdigit() else 0,
+                    "url": url, "headers": {}})
+    return out
 
 
 class _NotSet:
@@ -405,6 +455,11 @@ class Session:
         default_encoding = kwargs.pop("default_encoding", "utf-8")
         curl_options = kwargs.pop("curl_options", None)
         curl_infos = kwargs.pop("curl_infos", None)
+        cache = kwargs.pop("cache", None)
+        dns = kwargs.pop("dns", None)
+        doh_url = kwargs.pop("doh_url", None)
+        pool_max_idle_per_host = kwargs.pop("pool_max_idle_per_host", None)
+        stream_buffer_chunks = kwargs.pop("stream_buffer_chunks", None)
         pkcs12 = kwargs.pop("_pkcs12", None)
         self.debug = bool(kwargs.pop("debug", False))
         self.discard_cookies = bool(kwargs.pop("discard_cookies", False))
@@ -476,7 +531,9 @@ class Session:
         if akamai is not None:
             options["akamai"] = akamai
         if perk is not None:
-            raise ValueError("perk= is not supported: the engine has no PERK parser (use ja3= or akamai=)")
+            # curl_cffi's `perk`: HTTP/3 SETTINGS | pseudo order | QUIC
+            # transport parameters. The engine parses it (ABI 4).
+            options["perk"] = str(perk)
         if extra_fp is not None:
             _extra_fp_options(options, extra_fp)
         if http_version is not None and _http_version_option(http_version)[0] == _HTTP_V1:
@@ -510,7 +567,6 @@ class Session:
             close = difflib.get_close_matches(profile, _known, n=_SIMILAR_TIP, cutoff=0.5)
             hint = f"; did you mean {' or '.join(close)}?" if close else ""
             raise ImpersonateError(f"unknown profile {profile!r}{hint}")
-        self._handle = Handle(self._lib, profile, options or None)
         self._open_allow_redirects = True
 
         # -- curl_cffi's mutatable session attributes -----------------------
@@ -528,14 +584,20 @@ class Session:
         self.impersonate = None
         self.ja3 = ja3
         self.akamai = akamai
+        self.perk = perk
+        self.cache = cache
+        self.dns = dns
+        self.doh_url = doh_url
+        self.pool_max_idle_per_host = pool_max_idle_per_host
+        self.stream_buffer_chunks = stream_buffer_chunks
         self.default_headers = default_headers
         self.default_encoding = default_encoding
         self.curl_options = dict(curl_options or {})
-        if self.curl_options:
-            warnings.warn(
-                "curl_options is accepted for signature parity but has no effect: the C ABI "
-                "exposes no raw libcurl option passthrough", stacklevel=2)
+        # curl_cffi's `curl_infos=`: CURLINFO codes to report per response, in
+        # `Response.infos`. (This package's own record of the last responses
+        # is `response_history`, so the two do not collide.)
         self.curl_infos = list(curl_infos or [])
+        self.response_history: list[dict[str, Any]] = []
         # curl_cffi's spelling of the proxy: a scheme -> URL mapping, or the
         # single `proxy` in its "all" slot.
         if proxies:
@@ -545,8 +607,16 @@ class Session:
         else:
             self.proxies = None
         self.proxy_auth = proxy_auth
-        self._built_options = {k: v for k, v in self._handle_options().items() if k != "_profile"}
-        self._built_profile = self._base_profile
+        # The handle is built from the *current* attribute set, not from the
+        # earlier `options` dict: `curl_options`, `cache`, `dns`, `debug` and
+        # `curl_infos` are only folded in by `_handle_options()`, and a handle
+        # that missed them would also make `_built_options` claim it has them.
+        wanted = self._handle_options()
+        wanted_profile = wanted.pop("_profile", None) or self._base_profile
+        self.profile = wanted_profile
+        self._handle = Handle(self._lib, wanted_profile, wanted or None)
+        self._built_options = wanted
+        self._built_profile = wanted_profile
 
     @property
     def cookies(self) -> "Cookies":
@@ -584,6 +654,24 @@ class Session:
             options.pop("timeout_ms", None)
             if connect:
                 options["connect_timeout_ms"] = int(connect * 1000)
+        # curl_cffi's knobs the engine also takes as handle settings.
+        for name in ("cache", "dns", "doh_url", "pool_max_idle_per_host",
+                     "stream_buffer_chunks"):
+            value = getattr(self, name, None)
+            if value is None:
+                options.pop(name, None)
+            else:
+                options[name] = value
+        if getattr(self, "debug", False):
+            options["debug"] = True
+        else:
+            options.pop("debug", None)
+        curl_options = getattr(self, "curl_options", None) or {}
+        if curl_options:
+            options["curl_options"] = _curl_options_codes(curl_options)
+        else:
+            options.pop("curl_options", None)
+        self._curl_info_codes = _curl_info_codes(getattr(self, "curl_infos", []))
         return options
 
     def _sync_handle(self) -> None:
@@ -624,7 +712,11 @@ class Session:
                 multipart: Any = None, quote: Any = "", max_recv_speed: Any = 0,
                 http3: Any = None, retries: int | None = None,
                 extra_fp: Any = None, base_url: str | None = None,
-                default_encoding_errors: str = "replace") -> Response:
+                default_encoding_errors: str = "replace",
+                dns: str | list[str] | None = None,
+                doh_url: str | None = None,
+                cache: Any = None,
+                _job: list[Any] | None = None) -> Response:
         method = method.upper()
         self._sync_handle()
         # Session-level attributes first; a per-call argument overrides them.
@@ -658,6 +750,8 @@ class Session:
             ja3 = self.ja3
         if akamai is None:
             akamai = self.akamai
+        if perk is None:
+            perk = getattr(self, "perk", None)
         if default_headers is None:
             default_headers = self.default_headers
         if default_encoding == "utf-8":
@@ -710,6 +804,12 @@ class Session:
             self._request_options["max_recv_speed"] = rate
         if http3 is not None:
             self._request_options["http3"] = _http3_option(http3)
+        if dns is not None:
+            self._request_options["dns"] = dns if isinstance(dns, str) else list(dns)
+        if doh_url is not None:
+            self._request_options["doh_url"] = str(doh_url)
+        if cache is not None:
+            self._request_options["cache"] = cache
         if max_redirects is not None and int(max_redirects) != 30:
             # The engine's own `max_redirects` installs a follow policy of its
             # own, which follows *and* records no hop history. 30 is the
@@ -719,7 +819,10 @@ class Session:
         if akamai is not None:
             overrides_hint["akamai"] = str(akamai)
         if perk is not None:
-            raise ValueError("perk= is not supported: the engine has no PERK parser (use ja3= or akamai=)")
+            # curl_cffi's `perk`: HTTP/3 SETTINGS | pseudo order | QUIC
+            # transport parameters. The engine parses it (ABI 4); a handle is
+            # fixed at creation, so this travels as a one-request override.
+            overrides_hint["perk"] = str(perk)
         if http_version is not None:
             # curl_cffi accepts both spellings: its own literals and the
             # CurlHttpVersion enum's integer members (12 defines them).
@@ -749,8 +852,16 @@ class Session:
         # A per-request proxy, verify flag or profile rebuilds the handle for
         # that one request (the ABI fixes them when the handle is created),
         # then the session's own handle comes back.
-        overrides = _handle_overrides(proxies, proxy, proxy_auth, verify, impersonate,
+        overrides = _handle_overrides(proxies, proxy, proxy_auth, verify, None,
                                       interface, cert)
+        if impersonate:
+            # The engine sends one request as another preset from an existing
+            # handle (sharing its cookies and redirect log), so no handle needs
+            # to be rebuilt for it.
+            name, _, flag = impersonate.partition(":")
+            self._request_options["impersonate"] = name
+            if flag == "no":
+                self._request_options["base_headers"] = False
         if timeout is not None and not isinstance(timeout, (int, float)):
             # curl_cffi's (connect, read) pair: the connect bound is a handle
             # option, the total is the larger of the two.
@@ -790,14 +901,24 @@ class Session:
             max_filesize = _response_limit(max_filesize)
         if max_filesize is None:
             max_filesize = self.max_filesize
-        jar_cookies = self.cookies.get_dict()
+        jar_cookies = _jar_cookies_for(self.cookies.jar, url)
         if jar_cookies:
-            cookies = {**jar_cookies, **_cookie_pairs(cookies)}
+            cookies = {**jar_cookies, **_cookie_pairs(cookies, url)}
+        elif cookies is not None:
+            cookies = _cookie_pairs(cookies, url)
 
         response = None
         last_error: ResponseError | None = None
         for attempt in range(attempts + 1):
             try:
+                if _job is not None:
+                    # One request only: stream, retries and per-request handle
+                    # rebuilds all need the synchronous path.
+                    self._build_and_send(method, url, headers=headers, body=body,
+                                         json=json, data=data, files=files, cookies=cookies,
+                                         auth=auth, allow_redirects=allow_redirects,
+                                         max_redirects=max_redirects, job=_job)
+                    return None  # the caller awaits the job
                 response = self._build_and_send(method, url, headers=headers, body=body,
                                                 json=json, data=data, files=files,
                                                 cookies=cookies, auth=auth,
@@ -930,7 +1051,8 @@ class Session:
         return headers, body, multipart
 
     def _build_and_send(self, method: str, url: str, *, headers, body, json, data, files,
-                        cookies, auth, allow_redirects, max_redirects: int | None = None) -> Response:
+                        cookies, auth, allow_redirects, max_redirects: int | None = None,
+                        job: list[Any] | None = None) -> Response:
         headers, body, multipart = self._prepare(headers, body, json, data, files, cookies, auth)
 
         # The follow policy lives on the handle, so a per-request change rebuilds
@@ -958,7 +1080,7 @@ class Session:
             try:
                 return self._send_with_options(method, url, pairs=pairs, encoded=encoded,
                                                body=body, allow_redirects=allow_redirects,
-                                               max_redirects=max_redirects)
+                                               max_redirects=max_redirects, job=job)
             finally:
                 self._request_options = {}
         raise AssertionError("unreachable: _needs_options is always true")
@@ -986,7 +1108,8 @@ class Session:
         return True
 
     def _send_with_options(self, method: str, url: str, *, pairs, encoded, body, allow_redirects,
-                            max_redirects: int | None = None) -> Response:
+                            max_redirects: int | None = None,
+                            job: list[Any] | None = None) -> Response:
         options: dict[str, Any] = {}
         if pairs:
             options["headers"] = pairs
@@ -1020,8 +1143,22 @@ class Session:
             # A per-request max_redirects arrives through _request_options; the
             # engine's follow policy it installs would win over the opt-out.
             options.pop("max_redirects", None)
+        info_codes = getattr(self, "_curl_info_codes", None)
+        if info_codes:
+            options["curl_infos"] = list(info_codes)
+        if getattr(self, "debug", False) and "debug" not in options:
+            # curl_cffi's `debug=True` streams the trace to stderr as it goes.
+            options["debug"] = True
         before = len(self._handle.activity().get("redirects", []))
+        if job is not None:
+            # ABI 5: hand the request to the library's thread and let the
+            # caller's event loop poll for it.
+            pending = self._handle.start_request(method, url, options)
+            job.append((pending, before))
+            return None  # type: ignore[return-value]
         reply = self._handle.request_with_options(method, url, options)
+        if getattr(self, "debug", False):
+            _emit_debug(reply.get("debug") or [])
         return self._finish(reply, self._handle, redirects_from=before)
 
     def _send_binary_with_headers(self, method: str, url: str, pairs: list[list[str]],
@@ -1224,9 +1361,12 @@ class Session:
                 self.cookies.set(cookie, response.cookies.get(cookie),
                                  domain=response.cookies.attributes(cookie).get("Domain", ""),
                                  path=response.cookies.attributes(cookie).get("Path", "/"))
-        # The handle accumulates its whole life; only this request's hops count.
+        # The engine slices this response's own hops out of the handle's
+        # cumulative log and reports them as `history`; the activity log is
+        # kept only for callers of `session.activity()`.
         response.redirects = list(activity.get("redirects", []))[redirects_from:]
-        response.history = _redirect_history(response.redirects)
+        response.history = _redirect_history(reply.get("history"),
+                                             response.redirects)
         if response.history:
             # curl_cffi's `redirect_url` is the final URL the chain landed on.
             response.redirect_url = response.url
@@ -1235,11 +1375,24 @@ class Session:
         # session; the engine reports it per response, so it is recorded here.
         entry = {"url": response.url, "status": response.status_code,
                  "headers": dict(response.headers)}
-        self.curl_infos.append(entry)
-        if len(self.curl_infos) > 64:
-            del self.curl_infos[:-64]
-        response.infos = {"request_size": response.request_size}
+        self.response_history.append(entry)
+        if len(self.response_history) > 64:
+            del self.response_history[:-64]
+        infos = dict(reply.get("infos") or {})
+        # curl_cffi keys these by the CurlInfo member; the engine reports the
+        # numeric code, so the request set is mapped back to its spelling.
+        requested = getattr(self, "_curl_info_codes", None) or []
+        by_name = {str(code): name for name, code in _CURL_INFO_BY_NAME.items()}
+        response.infos = {(by_name.get(str(code), str(code))): infos[str(code)]
+                          for code in requested if str(code) in infos}
+
         return response
+
+
+    def _emit_debug_for(self, reply: Mapping[str, Any]) -> None:
+        """Print a job's trace, for a path that did not go through the send helper."""
+        if getattr(self, "debug", False):
+            _emit_debug(reply.get("debug") or [])
 
     def _full_url(self, url: str) -> str:
         if self.base_url and not url.lower().startswith(("http://", "https://")):
@@ -1531,6 +1684,20 @@ def _session_kwargs(options: Mapping[str, Any]) -> dict[str, Any]:
     if options.get("pkcs12_base64") is not None:
         # The path is gone by now; hand the Session the decoded pair instead.
         kwargs["_pkcs12"] = (options["pkcs12_base64"], options.get("pkcs12_password", ""))
+    if options.get("perk") is not None:
+        kwargs["perk"] = options["perk"]
+    if "cache" in options:
+        kwargs["cache"] = options["cache"]
+    if options.get("dns") is not None:
+        kwargs["dns"] = options["dns"]
+    if options.get("doh_url") is not None:
+        kwargs["doh_url"] = options["doh_url"]
+    if options.get("pool_max_idle_per_host") is not None:
+        kwargs["pool_max_idle_per_host"] = options["pool_max_idle_per_host"]
+    if options.get("stream_buffer_chunks") is not None:
+        kwargs["stream_buffer_chunks"] = options["stream_buffer_chunks"]
+    if options.get("curl_options"):
+        kwargs["curl_options"] = options["curl_options"]
     return kwargs
 
 
@@ -1881,6 +2048,70 @@ def _extra_fp_options(options: dict[str, Any], extra_fp: Any) -> None:
         options["http3_extension_order"] = str(fields["http3_tls_extension_order"])
 
 
+_DEBUG_PREFIXES = {"text": "> ", "header_out": "> ", "header_in": "< ",
+                    "data_out": "> DATA", "data_in": "< DATA", "ssl_out": "> SSL",
+                    "ssl_in": "< SSL"}
+
+
+def _emit_debug(lines: list[Any]) -> None:
+    """Print the engine's trace the way curl_cffi's ``debug=True`` does.
+
+    curl_cffi writes every libcurl debug message to stderr, prefixing each with
+    its direction. The engine reports the same lines as
+    ``{"type": "header_out"|"header_in"|"data_in"|"text", "data": "..."}``.
+    """
+    for entry in lines:
+        if isinstance(entry, str):
+            sys.stderr.write(entry if entry.endswith("\n") else f"{entry}\n")
+            continue
+        kind = str(entry.get("type", "text"))
+        data = entry.get("data", "")
+        prefix = _DEBUG_PREFIXES.get(kind, "*")
+        if kind in ("header_out", "header_in", "text"):
+            sys.stderr.write(f"{prefix} {data}" if data.endswith("\n") else f"{prefix} {data}\n")
+        else:
+            sys.stderr.write(f"{prefix} {data}\n")
+
+
+def _curl_options_codes(options: Any) -> dict[str, Any]:
+    """curl_cffi's ``curl_options`` -> the engine's numeric CURLOPT table.
+
+    curl_cffi keys the map by ``CurlOpt`` (an IntEnum); the engine keys it by
+    the decimal string of the same number. A ``CurlOpt`` member, an int or a
+    decimal string all work here.
+    """
+    out: dict[str, Any] = {}
+    for key, value in (options.items() if isinstance(options, Mapping) else dict(options or {})):
+        code = int(getattr(key, "value", key))
+        out[str(code)] = value
+    return out
+
+
+_CURL_INFO_BY_NAME = {
+    "effective_url": 1048577, "response_code": 2097154, "total_time": 3145731,
+    "total_time_t": 6291506, "size_upload_t": 6291463, "size_download_t": 6291464,
+    "request_size": 2097164, "header_size": 2097163, "content_length_download": 6291471,
+    "size_upload": 6291472, "redirect_count": 2097172, "redirect_url": 1048607,
+    "primary_ip": 1048608, "primary_port": 2097192, "local_ip": 1048617,
+    "local_port": 2097194, "http_version": 2097198, "scheme": 1048625,
+    "content_type": 1048594, "retry_after": 6291513,
+}
+
+
+def _curl_info_codes(values: Any) -> list[int]:
+    """curl_cffi's ``curl_infos`` list (``CurlInfo`` members or names) -> codes."""
+    codes: list[int] = []
+    for value in values or []:
+        if isinstance(value, str):
+            code = _CURL_INFO_BY_NAME.get(value.lower(), None)
+            if code is None:
+                raise ValueError(f"unknown CURLINFO name {value!r} in curl_infos")
+        else:
+            code = int(getattr(value, "value", value))
+        codes.append(code)
+    return codes
+
+
 def _cert_option(options: dict[str, Any], cert: Any) -> None:
     """A client certificate for mTLS: ``cert`` is a PKCS#12 path (or ``(path, password)``).
 
@@ -1960,6 +2191,29 @@ def _parse_cookie_changes(lines: Iterable[str]) -> list[dict[str, Any]]:
     return cookies
 
 
+def _can_job(session: "Session", kwargs: Mapping[str, Any]) -> bool:
+    """Whether this call can go through ABI 5's background request.
+
+    The job path sends exactly one request on the session's own handle with
+    this request's own options. A stream, a retry loop or a per-request option
+    that rebuilds a handle is out of scope, so those take the synchronous path
+    (on the async session's bounded pool).
+    """
+    if kwargs.get("stream"):
+        return False
+    if kwargs.get("retry") not in (None, 0):
+        return False
+    retry = getattr(session, "retry", None)
+    if getattr(retry, "count", 0):
+        return False
+    rebuilt = ("proxy", "proxies", "verify", "interface", "cert", "impersonate",
+               "perk", "akamai", "ja3", "extra_fp", "base_url", "default_headers",
+               "max_recv_speed", "http3", "http_version", "dns", "doh_url", "cache")
+    if any(kwargs.get(name) is not None for name in rebuilt):
+        return False
+    return True
+
+
 def _response_cookies(lines: Iterable[str], handle: Any) -> "Cookies":
     """The response's ``Set-Cookie`` values, as curl_cffi's ``Cookies``.
 
@@ -1997,7 +2251,7 @@ class AsyncSession:
         self._loop = loop
         self.async_curl = async_curl
         self.max_clients = int(max_clients)
-        self._pool = None
+        self._pool_executor = None
 
     @property
     def cookies(self) -> Any:
@@ -2008,14 +2262,44 @@ class AsyncSession:
         return self._loop
 
     async def request(self, method: str, url: str, **kwargs: Any) -> Response:
+        """The request runs on the engine's own thread (ABI 5).
+
+        ``rci_request_start`` hands the work to a worker and the job is polled
+        from the event loop, so the loop keeps serving other tasks instead of
+        waiting on a thread-pool future. A request the job path cannot express
+        (a stream, or a per-request handle rebuild) falls back to the pool.
+        """
         import asyncio
+
         loop = asyncio.get_running_loop()
         self._loop = loop
-        if self._pool is None:
+        session = self._session
+        slot: list[Any] = []
+        # The engine's job path is only usable when no retry loop, stream, or
+        # handle rebuild is in play: those all need the synchronous call.
+        job_ok = await loop.run_in_executor(
+            None, lambda: _can_job(session, kwargs))
+        if not job_ok:
+            return await loop.run_in_executor(self._pool(), lambda: session.request(method, url, **kwargs))
+        session.request(method, url, _job=slot, **kwargs)
+        pending, redirects_before = slot[0]
+        try:
+            while True:
+                reply = pending.poll()
+                if reply is not None:
+                    break
+                await asyncio.sleep(0.002)
+            self._session._emit_debug_for(reply)
+            return self._session._finish(reply, session._handle, redirects_from=redirects_before)
+        finally:
+            pending.free()
+
+    def _pool(self):
+        if self._pool_executor is None:
             from concurrent.futures import ThreadPoolExecutor
-            self._pool = ThreadPoolExecutor(max_workers=self.max_clients,
-                                            thread_name_prefix="requests-core")
-        return await loop.run_in_executor(self._pool, lambda: self._session.request(method, url, **kwargs))
+            self._pool_executor = ThreadPoolExecutor(max_workers=self.max_clients,
+                                                     thread_name_prefix="requests-core")
+        return self._pool_executor
 
     async def request_with(self, method: str, url: str, **kwargs: Any) -> Response:
         return await self.request(method, url, **kwargs)
@@ -2088,9 +2372,9 @@ class AsyncSession:
         import asyncio
         loop = asyncio.get_running_loop()
         await loop.run_in_executor(None, self._session.close)
-        if self._pool is not None:
-            self._pool.shutdown(wait=False)
-            self._pool = None
+        if self._pool_executor is not None:
+            self._pool_executor.shutdown(wait=False)
+            self._pool_executor = None
 
     async def __aenter__(self) -> "AsyncSession":
         return self
@@ -2119,7 +2403,7 @@ def request(method: str, url: str, thread: Any = None, curl_options: Any = None,
                        "follow_safe", "base_url", "retry", "raise_for_status",
                        "max_filesize", "cookies", "interface", "cert", "trust_env",
                        "headers", "auth", "curl_options", "debug", "discard_cookies",
-                       "response_class", "use_thread_local_curl")
+                       "response_class", "use_thread_local_curl", "curl_infos")
                       if key in kwargs}
     if timeout is not None and not pairing:
         session_kwargs["timeout"] = kwargs.pop("timeout")

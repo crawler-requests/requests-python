@@ -19,11 +19,16 @@ from tests.server import Server
 
 def test_lock_and_shapes_are_vendored():
     assert _contract.load_lock()["abi"] == rc.ABI_VERSION
-    assert len(_contract.load_lock()["functions"]) == 27
+    lock = _contract.load_lock()
+    assert len(lock["functions"]) == 31
+    # Every function that returns a structured object is frozen; the streaming
+    # and WebSocket calls return simple objects and are pinned by the lock only.
     assert set(_contract.load_shapes()["responses"]) == {
-        "rci_profile_info", "rci_request", "rci_http3_get", "rci_client_activity",
-        "rci_request_stream", "rci_websocket_recv",
-        "rci_request_with_options", "rci_client_cookies", "rci_client_options"}
+        name for name in lock["functions"]
+        if name in {"rci_profile_info", "rci_request", "rci_request_with_options",
+                    "rci_request_upload", "rci_request_poll", "rci_http3_get",
+                    "rci_client_activity", "rci_request_stream", "rci_websocket_recv",
+                    "rci_client_cookies", "rci_client_options"}}
 
 
 def test_every_locked_function_is_declared_and_exported():

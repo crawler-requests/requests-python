@@ -116,6 +116,10 @@ curl 的 `CURLOPT_SSLCERT`/`CURLOPT_SSLKEY`。
   （`multi_items()`、`get_list()`、`raw` 为 `[(bytes, bytes)]`）。
 - `CurlOpt`、`CurlInfo`、`CurlECode`、`CurlHttpVersion`、`CurlSslVersion`、
   `CurlFollow`、`CurlMOpt` 以 libcurl 的数值导出。
+- `curl_options={CurlOpt.USERAGENT: ...}`、`debug=True`（trace 打到 stderr）、
+  `curl_infos=[CurlInfo.RESPONSE_CODE]`（填充 `Response.infos`）、`cache=`、
+  `dns=`、`doh_url=`、`perk=` 都直通引擎；`AsyncSession` 每个请求跑在引擎
+  自己的线程上（ABI 5），事件循环不会被阻塞。
 - `session.stream(method, url, ...)` 是上下文管理器（`with ... as r:`），与
   curl_cffi 同形；`AsyncSession.stream` 是它的异步版。
 - `session.websocket(url)` 返回的 `WebSocket`，`recv()` 返回 curl_cffi 的

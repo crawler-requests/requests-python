@@ -434,3 +434,168 @@ def ws_server():
     yield f"ws://127.0.0.1:{httpd.server_address[1]}/echo"
     httpd.shutdown()
     httpd.server_close()
+
+
+# -- engine knobs the ABI already exposed ----------------------------------
+
+def test_perk_is_expanded_into_the_http3_keys():
+    with rc.Session(perk="1:65536;2:0|m,a,s,p|ff00") as session:
+        options = session.options()
+    assert options["http3_settings"] == "1:65536;2:0"
+    assert options["http3_pseudo_order"] == "masp"
+    assert options["quic_transport_parameters"] == "ff00"
+
+
+def test_curl_options_reach_the_wire(server):
+    # curl_cffi keys them by CurlOpt; the engine by its number.
+    with rc.Session(curl_options={rc.CurlOpt.USERAGENT: "ua-from-opt"}) as session:
+        echo = session.get(f"{server.base}/echo").json()["headers"]
+    assert echo["user-agent"] == "ua-from-opt"
+
+
+def test_curl_options_by_name_and_plain_int(server):
+    response = rc.get(f"{server.base}/echo", curl_options={10016: "https://ref.example/"})
+    assert response.json()["headers"]["referer"] == "https://ref.example/"
+
+
+def test_debug_writes_the_trace_to_stderr(server, capsys):
+    with capsys.disabled():
+        pass
+    import contextlib
+    import io
+
+    captured = io.StringIO()
+    with contextlib.redirect_stderr(captured):
+        with rc.Session(debug=True) as session:
+            session.get(f"{server.base}/index.html")
+    assert "GET /index.html" in captured.getvalue()
+
+
+def test_curl_infos_populate_response_infos(server):
+    response = rc.get(f"{server.base}/index.html",
+                      curl_infos=[rc.CurlInfo.RESPONSE_CODE, "primary_ip"])
+    assert response.infos["response_code"] == 200
+    assert response.infos["primary_ip"] == "127.0.0.1"
+
+
+def test_an_unknown_curl_info_name_is_named():
+    with pytest.raises(ValueError, match="CURLINFO"):
+        rc.Session(curl_infos=["no-such-info"])
+
+
+def test_cache_marks_a_repeated_get_as_cached(server):
+    with rc.Session(cache=0) as session:
+        first = session.get(f"{server.base}/index.html")
+        second = session.get(f"{server.base}/index.html")
+    assert first.cached is False and second.cached is True
+    assert second.content == first.content
+
+
+def test_dns_and_doh_options_are_forwarded():
+    with rc.Session(dns="1.1.1.1", doh_url="https://1.1.1.1/dns-query") as session:
+        options = session.options()
+    assert options["dns"] == "1.1.1.1"
+    assert options["doh_url"] == "https://1.1.1.1/dns-query"
+
+
+def test_per_request_dns_does_not_need_a_new_handle(server):
+    # The engine derives its own client for a per-request DNS server, so the
+    # session's handle (and its cookie jar) survive.
+    with rc.Session() as session:
+        session.get(f"{server.base}/cookie")
+        response = session.get(f"{server.base}/echo", dns="1.1.1.1")
+        assert response.status_code == 200
+
+
+def test_per_request_impersonate_keeps_the_handle(server):
+    with rc.Session() as session:
+        before = session.wire_profile
+        echo = session.get(f"{server.base}/echo", impersonate="firefox155").json()
+        assert "Firefox/155" in echo["headers"]["user-agent"]
+        assert session.wire_profile == before
+
+
+def test_history_comes_from_the_engine(server):
+    response = rc.get(f"{server.base}/redirect/2")
+    assert [hop["status_code"] for hop in response.history] == [302, 302]
+    assert all(hop["headers"] == {} for hop in response.history)
+
+
+def test_a_cookiejar_is_scoped_to_the_target(server):
+    import http.cookiejar as cj
+
+    jar = cj.CookieJar()
+    jar.set_cookie(cj.Cookie(0, "foreign", "1", None, False, "evil.example", True,
+                             False, "/", False, False, None, True, None, None, {}, False))
+    jar.set_cookie(cj.Cookie(0, "local", "2", None, False, "127.0.0.1", True,
+                             False, "/", False, False, None, True, None, None, {}, False))
+    with rc.Session() as session:
+        echo = session.get(f"{server.base}/echo", cookies=jar).json()["headers"]
+    assert echo["cookie"] == "local=2"
+
+
+def test_response_request_size_is_curl_s_own(server):
+    response = rc.get(f"{server.base}/index.html")
+    assert response.request_size > 0
+    assert response.response_size == response.download_size + response.header_size
+
+
+# -- ABI 5: a request off the calling thread --------------------------------
+
+def test_an_async_session_does_not_block_the_event_loop(server):
+    import asyncio
+
+    async def go():
+        ticks = 0
+
+        async def ticker():
+            nonlocal ticks
+            for _ in range(50):
+                await asyncio.sleep(0)
+                ticks += 1
+
+        session = rc.AsyncSession()
+        task = asyncio.create_task(ticker())
+        await session.get(f"{server.base}/index.html")
+        await task
+        await session.close()
+        return ticks
+
+    assert asyncio.run(go()) == 50
+
+
+def test_a_job_can_be_polled_without_blocking():
+    import time
+
+    from requests_core import _ffi
+
+    library = rc.default_library()
+    handle = _ffi.Handle(library, "chrome150")
+    try:
+        job = handle.start_request("GET", "http://127.0.0.1:1/nope")
+        polls = 0
+        for _ in range(2000):
+            reply = job.poll()
+            polls += 1
+            if reply is not None:
+                break
+            time.sleep(0.001)
+        assert reply is not None and "error" in reply
+        assert polls > 0
+        job.free()
+    finally:
+        handle.close()
+
+
+def test_a_freed_job_is_not_pollable():
+    from requests_core import _ffi
+
+    library = rc.default_library()
+    handle = _ffi.Handle(library, "chrome150")
+    try:
+        job = handle.start_request("GET", "http://127.0.0.1:1/nope")
+        job.free()
+        with pytest.raises(rc.RciError, match="freed"):
+            job.poll()
+    finally:
+        handle.close()

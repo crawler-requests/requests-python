@@ -28,11 +28,11 @@ def server():
     instance.close()
 
 
-def test_embedded_library_is_found_and_is_abi_v4():
+def test_embedded_library_is_found_and_is_the_binding_abi():
     path, header = find_library()
     assert os.path.isfile(path)
     assert header and os.path.basename(header) == "rci.h"
-    assert rc.version() == 4
+    assert rc.version() == rc.ABI_VERSION
 
 
 def test_native_is_loaded_in_process_by_the_os_dynamic_loader():
@@ -99,7 +99,10 @@ def test_manifest_matches_vendored_files_and_runtime_abi():
     from requests_core import _ffi
 
     manifest = json.loads(open(_ffi.manifest_path(), encoding="utf-8").read())
-    assert manifest["tag"].startswith("v")
+    # A vendored release carries its `v*` tag; `scripts/embed_native.py
+    # --from-dir` (a local cargo build) records `local-build` instead, and
+    # still has to match the bytes and the ABI.
+    assert manifest["tag"].startswith("v") or manifest["tag"] == "local-build"
     native = _ffi.native_root()
     recorded = set()
     for entry in manifest["files"]:
