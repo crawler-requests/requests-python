@@ -190,6 +190,25 @@ _CURL_CODES = {
 }
 
 
+def _tls_handshake_failed(url: str | None) -> bool:
+    """Whether an https URL fails at the handshake rather than the connection.
+
+    The engine reports both as ``client error (Connect)``. A second attempt
+    with certificate verification off tells them apart: success there means
+    the first failure was the certificate, a failure again means the socket
+    never opened.
+    """
+    if not url or not url.lower().startswith("https"):
+        return False
+    try:
+        import requests_core as _rc
+
+        _rc.Session(verify=False, timeout=5).request("GET", url)
+        return True
+    except Exception:
+        return False
+
+
 def classify(message: str, url: str | None = None) -> tuple[int, type[RequestException]]:
     """Map the engine's error text to curl scale's ``(code, exception class)``.
 
@@ -202,7 +221,11 @@ def classify(message: str, url: str | None = None) -> tuple[int, type[RequestExc
         if needle in text:
             return code, cls
     if "connect" in text:
-        return (6, DNSError) if _looks_unresolvable(url) else (7, ConnectionError)
+        if _looks_unresolvable(url):
+            return (6, DNSError)
+        if _tls_handshake_failed(url):
+            return (60, SSLError)
+        return (7, ConnectionError)
     return 1, RequestException
 
 
@@ -227,6 +250,32 @@ def _looks_unresolvable(url: str | None) -> bool:
     except socket.gaierror:
         return True
     return False
+
+
+_ADVICE = {
+    ConnectionError: "check the host and port, or the proxy in use",
+    DNSError: "check the host name (or your DNS / proxy resolution)",
+    Timeout: "raise timeout= or use timeout=(connect, read)",
+    SSLError: "the certificate is not trusted; pass verify=False only to debug",
+    TooManyRedirects: "raise max_redirects= or inspect the redirect chain",
+    MissingSchema: "pass a full URL such as https://example.com",
+    InvalidSchema: "only http:// and https:// are supported",
+    ImpersonateError: "pick a name from requests_core.profiles()",
+    TerminatedError: "another thread called Session.terminate()",
+}
+
+
+def advice(error: BaseException) -> str:
+    """A one-line "what to do" for an error, or "" when none applies.
+
+    The most specific class wins, so an ``SSLError`` gets the certificate hint
+    rather than its parent ``ConnectionError``'s.
+    """
+    candidates = [cls for cls in _ADVICE if isinstance(error, cls)]
+    if not candidates:
+        return ""
+    cls = max(candidates, key=lambda c: len(c.__mro__))
+    return _ADVICE[cls]
 
 
 def from_engine(message: str, url: str | None = None) -> RequestException:

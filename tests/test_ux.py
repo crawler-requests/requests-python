@@ -192,3 +192,14 @@ def test_response_save_returns_self(server, tmp_path):
     r = rc.get(f"{server.base}/binary")
     assert r.save(target) is r
     assert target.read_bytes() == r.content
+
+
+def test_ssl_failure_is_an_ssl_error_with_a_certificate_hint():
+    with pytest.raises(rc.SSLError) as info:
+        rc.get("https://self-signed.badssl.com/", timeout=8)
+    assert rc.exceptions.advice(info.value).startswith("the certificate")
+
+
+def test_advice_prefers_the_subclass():
+    assert rc.exceptions.advice(rc.SSLError()) != rc.exceptions.advice(rc.ConnectionError())
+    assert rc.exceptions.advice(rc.TerminatedError()).startswith("another thread")

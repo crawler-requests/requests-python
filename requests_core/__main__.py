@@ -91,6 +91,9 @@ def main(argv: list[str] | None = None) -> int:
         response = rc.request(args.method, args.url, **kwargs)
     except rc.RequestException as error:
         print(f"error: {error}", file=sys.stderr)
+        hint = rc.exceptions.advice(error)
+        if hint:
+            print(f"hint: {hint}", file=sys.stderr)
         return 1
 
     if args.verbose:
