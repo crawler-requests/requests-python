@@ -145,6 +145,11 @@ stderr；`-v` 会打印 HTTP 版本、耗时、对端地址与 body/header 字�
 它们都继承自 `RequestException`，而 `RequestException` 继承自本包最初的
 `RciError`，所以已有的 `except RciError` 继续有效。
 
+`requests_core.exceptions.advice(error)` 给出一行修复建议（"raise timeout= 或用
+timeout=(connect, read)"），CLI 会在错误后面打印它。证书失败与端口拒绝都报成
+"client error (Connect)"，这里用一次同 URL 的 verify=False 重试区分，因此自签证书
+抛出的是 `SSLError`（code 60）。
+
 ## 原生库是怎么加载的
 
 各操作系统自己的动态链接器，经标准库调用——不是子进程，也不是外部 CLI：

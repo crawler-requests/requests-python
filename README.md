@@ -163,6 +163,12 @@ Errors are typed and carry curl's error code, like curl_cffi:
 Every one subclasses `RequestException`, which subclasses the package's
 original `RciError`, so an existing `except RciError` keeps working.
 
+`requests_core.exceptions.advice(error)` returns a one-line fix ("raise
+timeout= or use timeout=(connect, read)"), and the CLI prints it after the
+error. A certificate failure is told apart from a refused socket by a single
+verify-off retry on the same URL, so a self-signed host raises `SSLError` with
+code 60.
+
 ## How the native library is loaded
 
 Each OS's own dynamic linker, through the standard library — not a subprocess
