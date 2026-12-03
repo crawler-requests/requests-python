@@ -256,10 +256,12 @@ def test_async_websocket_round_trip():
         with rc.Session() as session:
             socket = rc.AsyncWebSocket(session.websocket(url))
             await socket.send("hi")
-            return await socket.recv()
+            payload, flags = await socket.recv()
+            assert flags & rc.CurlWsFlag.TEXT
+            return payload
 
     try:
-        assert asyncio.run(go()) == "hi"
+        assert asyncio.run(go()) == b"hi"
     finally:
         httpd.shutdown()
         httpd.server_close()

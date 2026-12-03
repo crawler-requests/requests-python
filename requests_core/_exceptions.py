@@ -30,6 +30,10 @@ class HTTPError(RequestException):
         self.response = response
 
 
+class BinaryBodyError(ValueError):
+    """A binary body was read as text without an encoding to decode it."""
+
+
 class Timeout(RequestException):
     """The request timed out."""
 
@@ -134,8 +138,8 @@ class InvalidJSONError(RequestException):
     """A JSON body could not be built."""
 
 
-class JSONDecodeError(InvalidJSONError):
-    """A response body could not be parsed as JSON."""
+class JSONDecodeError(InvalidJSONError, ValueError):
+    """A response body could not be parsed as JSON (a ValueError, as curl_cffi's)."""
 
 
 class RequestsWarning(Warning):
@@ -161,12 +165,7 @@ class FileModeWarning(RequestsWarning):
 CODE2ERROR: dict[int, type[RequestException]] = {}
 
 
-class CurlECode:
-    """curl_cffi's numeric error-code constants (a placeholder table)."""
-
-    OK = 0
-    COULDNT_CONNECT = 7
-    OPERATION_TIMEDOUT = 28
+from ._const import CurlECode  # noqa: E402  (libcurl's numeric error ids)
 
 
 _CURL_CODES = {

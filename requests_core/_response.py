@@ -8,10 +8,16 @@ from datetime import timedelta as _timedelta
 from http.client import responses as _reason_phrases
 from typing import Any, Iterator
 
-from ._exceptions import FileModeWarning, HTTPError, RequestException, RequestsWarning
+from ._exceptions import (BinaryBodyError, FileModeWarning, HTTPError, RequestException,
+                          RequestsWarning)
 from ._structures import CaseInsensitiveDict
 
 _CHARSET = re.compile("charset=(?P<cs>[^;]+)", re.IGNORECASE)
+
+# curl_cffi reports curl's CURL_HTTP_VERSION number (HTTP/2 -> 3, HTTP/3 -> 30);
+# this package keeps the engine's printable form in `version_text`.
+_VERSION_NUMBERS = {"HTTP/1.0": 2, "HTTP/1.1": 2, "HTTP/2": 3, "HTTP/2.0": 3,
+                    "HTTP/3": 30, "HTTP/3.0": 30}
 
 
 def _parse_charset(content_type: str | None) -> str | None:
@@ -74,13 +80,22 @@ class Response:
     ``infos``.
     """
 
+    def _binary_needs_encoding(self) -> bool:
+        """A binary body with no charset and the default utf-8 has no way to decode."""
+        if self._body_is_text:
+            return False
+        encoding = getattr(self, "_resolved_encoding", None)
+        return bool(encoding) and encoding.lower().replace("-", "") == "utf8" \
+            and not self.charset_encoding
+
     def __init__(self, reply: dict[str, Any]) -> None:
         if "error" in reply:
             from ._exceptions import from_engine
             raise from_engine(str(reply["error"]), reply.get("url"))
         self.url: str = reply.get("url", "")
         self.status_code: int = int(reply.get("status", 0))
-        self.http_version: str = reply.get("version", "")
+        self._version_text: str = reply.get("version", "")
+        self.http_version: int = _VERSION_NUMBERS.get(self._version_text.upper(), 0)
         self.reason: str = reply.get("reason") or _reason_phrases.get(self.status_code, "")
         self.ok: bool = bool(reply.get("ok", self.status_code < 400))
         self.headers = CaseInsensitiveDict()
@@ -94,6 +109,11 @@ class Response:
         self._body_is_text: bool = bool(reply.get("body_is_text", True))
         self._body_text: str = reply.get("body", "") if self._body_is_text else ""
         self._body_bytes: bytes | None = None if self._body_is_text else bytes.fromhex(reply.get("body", ""))
+        # `content` is a plain attribute on curl_cffi's Response (its
+        # `_parse_response` assigns `rsp.content = buffer.getvalue()`), and the
+        # streaming path assigns it too, so it has to be writable here.
+        self.content: bytes = (self._body_text.encode("utf-8")
+                               if self._body_bytes is None else self._body_bytes)
         # Cookies and redirect history are attached by the caller from
         # rci_client_activity, so the CLI-shaped response fields stay present.
         self.cookies: Any = _cookies_view([])
@@ -114,12 +134,21 @@ class Response:
         self.default_encoding: Any = "utf-8"
         self._explicit_encoding: str | None = None
         self.raw = b""
+        # curl_cffi keeps `elapsed` as a plain timedelta attribute, and
+        # `request_size`/`response_size` are set from curl's infos.
+        self.elapsed: _timedelta = _timedelta(milliseconds=self.elapsed_ms or 0)
+        self.request_size = int(self.infos.get("request_size") or 0)
+        self.response_size = self.download_size + self.header_size
 
     # -- requests/curl_cffi-compatible surface ------------------------------
+    def pop_text(self) -> None:
+        """Drop the cached text so a re-decoded body is read fresh."""
+        self.__dict__.pop("_text", None)
+
     @property
-    def elapsed(self) -> _timedelta:
-        """The engine-reported request duration."""
-        return _timedelta(milliseconds=self.elapsed_ms or 0)
+    def version_text(self) -> str:
+        """The HTTP version as printable text (``"HTTP/2"``), the engine's own spelling."""
+        return self._version_text
 
     @property
     def charset(self) -> str:
@@ -132,85 +161,88 @@ class Response:
         return _parse_charset(self.headers.get("content-type"))
 
     @property
-    def encoding(self) -> str | None:
+    def encoding(self) -> str:
         """The encoding used to decode :attr:`text`.
 
         Priority (curl_cffi's own): an assigned ``resp.encoding``, then the
         ``Content-Type`` charset, then ``default_encoding`` — a string, or a
-        callable that receives the body (and any value it returns is taken as
-        an encoding *name* when it is a string, or as the decoded text when it
-        is not).
+        callable that receives the body and returns the encoding name. The
+        first read is cached, so a later ``resp.encoding = ...`` is refused
+        once ``text`` has been produced.
         """
-        if self._explicit_encoding:
-            return self._explicit_encoding
-        if getattr(self, "_resolved_encoding", None):
-            return self._resolved_encoding
-        charset = self.charset_encoding
-        if charset:
-            self._resolved_encoding = charset
-            return charset
-        default = self.default_encoding
-        if isinstance(default, str):
-            self._resolved_encoding = default
-        elif callable(default):
-            probe = default(self.content)
-            self._resolved_encoding = probe if isinstance(probe, str) else "utf-8"
-        else:
-            self._resolved_encoding = "utf-8"
+        if not hasattr(self, "_resolved_encoding"):
+            self._resolve_encoding()
         return self._resolved_encoding
+
+    def _resolve_encoding(self) -> None:
+        """Pick the encoding: charset header, then ``default_encoding``.
+
+        A callable ``default_encoding`` that does not return a string is
+        treated as returning the decoded text itself (requests' autodetection
+        contract), which :attr:`text` then uses directly.
+        """
+        value = self.charset_encoding
+        if value is None:
+            default = self.default_encoding
+            if isinstance(default, str):
+                value = default
+            elif callable(default):
+                import codecs
+
+                probe = default(self.content)
+                # curl_cffi's contract is "returns an encoding name"; a return
+                # value that is not a codec name is taken as the decoded text
+                # itself, which is how this package has always accepted
+                # ``default_encoding=lambda raw: raw.decode().upper()``.
+                if isinstance(probe, str):
+                    try:
+                        codecs.lookup(probe)
+                        value = probe
+                    except (LookupError, ValueError):
+                        self._auto_text = probe
+                else:
+                    self._auto_text = probe
+        self._resolved_encoding = value or "utf-8"
 
     @encoding.setter
     def encoding(self, value: str | None) -> None:
-        self._explicit_encoding = value
+        if hasattr(self, "_text"):
+            raise ValueError("Cannot set encoding after text has been accessed")
+        self._resolved_encoding = value
 
     @property
     def text(self) -> str:
         """The body decoded with :attr:`encoding`.
 
-        A binary (non-UTF-8) body raises unless the caller assigned
-        ``resp.encoding`` first, which is how requests and curl_cffi behave.
+        The first read is cached (curl_cffi's behaviour), so ``encoding``
+        cannot be reassigned afterwards.
         """
-        if self._body_is_text:
-            return self._body_text
-        # curl_cffi: a binary body is still decodable once an encoding is known
-        # (explicitly set, from the header, or from `default_encoding`). Only
-        # the truly undecodable case (no charset, no explicit encoding and the
-        # default is utf-8) raises, so a caller is told to set one.
-        if not self._can_decode_binary():
-            raise ValueError("binary body; use Response.content or set resp.encoding")
-        raw = self.content
-        if not raw:
-            return ""
-        encoding = self.encoding or "utf-8"
-        try:
-            return raw.decode(encoding, "replace")
-        except LookupError:
-            return raw.decode("utf-8", "replace")
+        if not hasattr(self, "_text"):
+            if not hasattr(self, "_resolved_encoding"):
+                # Resolve first, so an assigned encoding counts.
+                self._resolve_encoding()
+            if hasattr(self, "_auto_text"):
+                # A callable `default_encoding` returned the decoded text itself.
+                self._text = self._auto_text
+                return self._text
+            # A text body decoded at the engine boundary is already the text;
+            # curling it back through the resolved encoding would defeat a
+            # callable `default_encoding` that returns the decoded text.
+            if self._body_is_text and self._body_text:
+                self._text = self._body_text
+            elif not self.content:
+                self._text = ""
+            elif self._binary_needs_encoding():
+                # curl_cffi/requests: a non-UTF-8 body has no encoding to
+                # decode with until the caller names one.
+                raise BinaryBodyError("binary body; use Response.content or set resp.encoding")
+            else:
+                try:
+                    self._text = self.content.decode(self.encoding, errors="replace")
+                except (UnicodeDecodeError, LookupError):
+                    self._text = self.content.decode("utf-8-sig")
+        return self._text
 
-    def _can_decode_binary(self) -> bool:
-        """Whether the binary body has a usable encoding to decode with."""
-        if self._explicit_encoding or self.charset_encoding:
-            return True
-        default = self.default_encoding
-        if isinstance(default, str):
-            return default != "utf-8"
-        return callable(default)
-
-    @property
-    def content(self) -> bytes:
-        """The body as bytes, decoding the hex form of a binary body."""
-        if self._body_bytes is None:
-            self._body_bytes = self._body_text.encode("utf-8")
-        return self._body_bytes
-
-    @property
-    def request_size(self) -> int:
-        return int(self.infos.get("request_size") or 0)
-
-    @property
-    def response_size(self) -> int:
-        """curl's ``response_size``: body bytes plus header bytes."""
-        return self.download_size + self.header_size
 
     def iter_content(self, chunk_size: int | None = 65536, decode_unicode: bool = False) -> Iterator[Any]:
         """The body in ``chunk_size`` slices.
@@ -267,8 +299,9 @@ class Response:
     def close(self) -> None:
         """Close the streaming connection; a no-op for a buffered response."""
 
-    def aclose(self) -> Any:
+    async def aclose(self) -> None:
         """Async counterpart of :meth:`close`; a no-op for a buffered response."""
+        self.close()
 
     async def acontent(self) -> bytes:
         """Async :attr:`content`."""
@@ -340,32 +373,26 @@ class Response:
         return f"<Response [{self.status_code}]>"
 
 
-def _cookies_view(values: list[dict[str, Any]]) -> "_CookieList":
-    """The dict-like view for the list ``_parse_cookie_changes`` produces."""
-    view = _CookieList()
-    view.extend(values)
-    return view
+def _cookies_view(values: list[dict[str, Any]]) -> "Cookies":
+    """The response's cookies, as curl_cffi's :class:`Cookies`.
 
-
-class _CookieList(list):
-    """A response's cookies: a list of dicts that also answers ``items()``/``get``.
-
-    curl_cffi models them as a :class:`Cookies` (a dict of name -> value with
-    attributes); the engine reports attribute dicts, so this keeps both
-    readings working without losing the attributes.
+    The engine reports one attribute dict per ``Set-Cookie``; a ``Cookies``
+    keeps the domain/path/secure/expiry of each, and still answers
+    ``resp.cookies["name"]`` / ``.get(...)`` / ``dict(...)`` as a mapping.
     """
+    from ._cookies import Cookies
 
-    def items(self):
-        return [(cookie["Name"], cookie["Value"]) for cookie in self]
-
-    def get(self, name: str, default: Any = None) -> Any:
-        for cookie in self:
-            if cookie.get("Name") == name:
-                return cookie.get("Value")
-        return default
-
-    def to_dict(self) -> dict[str, str]:
-        return dict(self.items())
+    jar = Cookies()
+    for value in values:
+        if not isinstance(value, dict):
+            continue
+        jar.set(str(value.get("Name", "")), str(value.get("Value", "")),
+                domain=str(value.get("Domain", "") or ""),
+                path=str(value.get("Path", "/") or "/"),
+                secure=bool(value.get("Secure", False)),
+                expires=value.get("Expires") or None,
+                http_only=bool(value.get("HttpOnly", False)))
+    return jar
 
 
 class ResponseError(RequestException):

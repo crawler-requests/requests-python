@@ -97,7 +97,7 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     if args.verbose:
-        print(f"* {response.http_version} {response.status_code} {response.reason} "
+        print(f"* {response.version_text} {response.status_code} {response.reason} "
               f"in {response.elapsed_ms} ms", file=sys.stderr)
         print(f"* {response.primary_ip or '-'}:{response.primary_port or '-'}  "
               f"body {response.download_size} B, headers {response.header_size} B", file=sys.stderr)

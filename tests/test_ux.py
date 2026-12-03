@@ -212,7 +212,7 @@ def test_http3_get_defaults_the_host_and_version():
     except rc.RequestException as error:
         pytest.skip(f"QUIC peer unreachable: {error}")
     assert r.status_code == 200
-    assert r.http_version == "HTTP/3.0"
+    assert r.version_text == "HTTP/3.0"
     assert r.url == "https://quic.nginx.org/"
 
 

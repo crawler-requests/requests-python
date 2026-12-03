@@ -212,7 +212,7 @@ def test_session_cookies_are_carried_between_requests(server):
         session.get(f"{server.base}/cookie")
         r = session.get(f"{server.base}/echo")
         assert "sid=abc123" in r.json()["headers"]["cookie"]
-        assert r.cookies and r.cookies[0]["Name"] == "sid"
+        assert r.cookies and r.cookies.get("sid") == "abc123"
 
 
 def test_raise_for_status(server):

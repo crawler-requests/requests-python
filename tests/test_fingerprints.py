@@ -221,7 +221,7 @@ def test_firefox_h2_settings_differ_from_chrome():
 def test_http1_only_profile_negotiates_http11():
     # A profile recorded as HTTP/1.1-only must not negotiate h2.
     response = rc.get(ECHO, profile="python3.12_requests", timeout=20)
-    assert response.http_version == "HTTP/1.1"
+    assert response.version_text == "HTTP/1.1"
     assert rc.profile_info("python3.12_requests")["http1_only"] is True
 
 

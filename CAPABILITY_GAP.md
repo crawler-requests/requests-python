@@ -30,14 +30,14 @@
 | `verify=False` | **native**（ABI 3 `insecure` 键） | ✅ 已实现（连接器跳过证书链与主机名校验，ClientHello 不变） | 无 |
 | 自定义 `ja3` / `akamai` | **native** | ✅ 句柄级 `ja3`/`akamai` 键（ABI 4） | 无 |
 | 自定义 `perk` | **native** | ❌ 引擎没有 PERK 解析器 | 不追 |
-| `extra_fp`（TLS 覆盖细节） | **native** | ❌ | 扩 ABI |
+| `extra_fp`（TLS 覆盖细节） | **native** | ✅ 对象或 dict 折成句柄键 | 无 |
 | 流式 `stream` / `iter_content` / `iter_lines` | **native**（ABI 3 `rci_request_stream` 逐块回调） | ✅ `stream=True` 已实现 | 无 |
-| 异步 `AsyncSession` | native 事件循环 + Python 线程池 | ❌ | 先 ABI 加流式/非阻塞，再 Python 做 asyncio |
+| 异步 `AsyncSession` | native 事件循环 + Python 线程池 | ⚠️ 已实现（有界线程池，不是真正的非阻塞） | 要真异步需 ABI 提供 `curl_multi` 等价物 |
 | WebSocket | **native**（ABI 3 四个 ws 函数） | ✅ `session.websocket()` 已实现 | 无 |
-| HTTP/3 完整 `v3` | native（引擎有 h3） | ⚠️ 只有 `http3_get` 单发（本机 UDP 出站不可达，未验证成功） | 扩 ABI 的 h3 通用请求 |
-| `CacheBackend` 缓存 | 请求级（可选） | ❌ | 纯 Python（可选） |
+| HTTP/3 完整 `v3` | native（引擎有 h3） | ⚠️ `http_version='v3'/'v3only'` 走请求级 h3（本机 UDP 不可达，未验证成功）；`v3` 无回落开关 | 扩 ABI 的 h3 回落 |
+| `CacheBackend` 缓存 | 请求级（可选） | ❌ | 纯 Python（curl_cffi 也未实现，非本期目标） |
 | `max_filesize` 响应体积上限 | 请求级 | ✅ 已实现（`"2K"`/`"3M"`/字节；超限抛 `ResponseError`） | 无 |
-| 会话 `cookies=`（jar） | 请求级 | ✅ 已实现（`_CookieJar`，可吞 `curl_cffi.requests.Cookies` 与 requests jar） | 无 |
+| 会话 `cookies=`（jar） | 请求级 | ✅ 已实现（`Cookies` 基于 `CookieJar`，可吞 `curl_cffi.requests.Cookies` 与 requests jar） | 无 |
 | `iter_content` / `iter_lines` | 请求级（引擎已整包返回） | ✅ 已实现（解码后的切片迭代，不是活动 socket） | 无 |
 | WebSocket 握手自定义头 | ABI 3 `headers_json` | ✅ 已实现（`session.websocket(url, headers=...)`） | 无 |
 | `referer` / `accept_encoding` / `default_encoding` / `discard_cookies` / `content_callback` | 请求级 | ✅ 已实现 | 无 |
@@ -55,24 +55,23 @@
 
 | 参数 | 归属 | 接入方式 | 状态 |
 |---|---|---|---|
-| `proxies` / `proxy` / `proxy_auth` | 请求级（会话选项） | `Session(proxy=, proxy_auth=)` 已有，逐请求需重建 handle | 可选补齐 |
-| `verify` | 会话选项 | `Session(verify=False)` 已有，逐请求同上 | 可选补齐 |
+| `proxies` / `proxy` / `proxy_auth` | 请求级（会话选项） | ✅ 逐请求与 `proxies` 的按 scheme 选择都已实现 | 无 |
+| `verify` | 会话选项 | ✅ `Session(verify=False)` 与逐请求 `verify=`（重建 handle） | 无 |
 | `max_redirects` | 请求级 | ✅ ABI 4 请求选项 `max_redirects` | 无 |
 | `interface` | 会话选项 | ABI 4 `interface` 键 | ✅ `Session(interface=)` |
 | `cert` | 会话选项 | ABI 4 `pkcs12_base64` | ✅ `Session(cert=p12_path)` |
 | `http_version` | 请求级 | ✅ ABI 4 请求选项 `http1_only`（`http_version="v1"`） | 无 |
 | `default_headers` | 请求级 | 引擎的 `header_order`/`base_headers` 没暴露到请求调用 | 需扩 ABI |
 | `accept_encoding` | 请求级 | ✅ 已实现 | 无 |
-| `referer` / `default_encoding` / `quote` / `discard_cookies` / `content_callback` | 请求级 | ✅ 已实现（`quote` 之外的四个） | `quote` 可选 |
+| `referer` / `default_encoding` / `quote` / `discard_cookies` / `content_callback` | 请求级 | ✅ 已实现（`quote=False` 不改写 URL） | 无 |
 | `max_recv_speed` | **native**（ABI 4 请求选项 `max_recv_speed`） | ✅ 已实现 | 无 |
 | `multipart`（CurlMime） | 请求级 | `files=` 已覆盖常见用法；CurlMime 对象不可移植 | 不追 |
 | `impersonate` | 请求级 | ✅ 已实现（`impersonate="name[:no]"`） | 无 |
 | `ja3` / `akamai` | **native**（ABI 4 句柄键） | ✅ 已实现 | 无 |
-| `extra_fp` / `perk` | **native** | ❌ `extra_fp` 用记录字段；`perk` 无解析器 | 记录注册 / 不追 |
+| `extra_fp` / `perk` | **native** | ✅ `extra_fp`（对象或 dict）→ 句柄键；`perk` 无解析器，抛 ValueError | 不追 |
 
-结论：真正还缺的只有 2 项——`default_headers`（需把引擎的 header 顺序控制暴露到请求
-调用）。`quote`、`CurlMime` 属于 curl_cffi 自己的对象
-模型，没有对齐价值。
+结论：2026-12-03 的这一轮补齐后，`request()` 的参数不再有缺口；剩下的只有
+native 层的真异步/真流式（见文末）。
 
 ## 最后核对（2026-12-03，完整面）
 
@@ -101,11 +100,14 @@
 ## 结论：能抄的抄，抄不了的扩 ABI
 
 - **纯 Python 已落地（第一、二批）**：表单、multipart、cookies、auth、`base_url`、每请求头合并、`retry`、`raise_for_status` 开关、`proxy_auth`。共 32 项测试（`tests/test_encoders.py` + `tests/test_session_extras.py`）。
+- **纯 Python 已落地（2026-12-03 第二轮）**：`default_headers` 逐请求、`quote=False`、
+  `http_version` 全部字面量、`extra_fp` 的 dict 形状、`Cookies`/`Headers` 的 curl_cffi 容器语义、
+  `stream()` 的 contextmanager 形状、WebSocket 的 `(bytes, flags)` 接收面。
 - **纯 Python 待抄**：可选 `CacheBackend`、CLI。
 - **ABI 3 已落地（只加不改，22 个函数）**：`insecure`（verify=False）、`rci_request_stream`（流式回调）、
   `rci_websocket_open/send/recv/close`。这些在引擎里本来就有，ABI 3 补上了导出。
-- **仍缺的 native 项**：`ja3`/`akamai`/`perk`/`extra_fp` 自定义指纹（引擎只能选 preset），以及真正的
-  非阻塞/异步 ABI。异步目前靠 Python 线程池包同步调用，多线程共用一个 handle 是被禁止的。
+- **仍缺的 native 项**：真正的非阻塞/异步 ABI（异步目前靠有界线程池包同步调用，
+  多线程共用一个 handle 是被禁止的）、`perk` 的 PERK 解析器、h3 的回落开关。
 
 > 一句话：你判断对了一半——大量请求级能力确实是 Python 抄来就行；但「verify=False、自定义 JA3、流式、WebSocket、异步」
 > 是 native 没导出的能力，Python 层抄不动，必须扩 ABI。先做纯 Python 那批，再动 ABI 3。

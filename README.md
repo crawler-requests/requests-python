@@ -15,7 +15,7 @@ import requests_core as requests
 
 r = requests.get("https://tls.peet.ws/api/all", profile="chrome150")
 echo = r.json()
-print(r.status_code, r.http_version)      # 200 HTTP/2.0
+print(r.status_code, r.version_text)   # 200 HTTP/2.0
 print(echo["tls"]["ja4"])                 # t13d1516h2_8daaf6152771_d8a2da3f94cd
 ```
 
@@ -62,10 +62,11 @@ requests_core.get / post / put / patch / delete / head / options(url, **kw)
 Session — reuses connections and cookies, keeps per-session defaults:
 
 ```python
-Session(profile=..., timeout=..., verify=..., proxy=..., proxy_auth=...,
+Session(profile=..., timeout=30, verify=..., proxy=..., proxy_auth=...,
         headers=..., http1=..., follow_safe=..., base_url=..., retry=...,
         raise_for_status=..., cookies=..., max_filesize=..., interface=...,
-        cert=...)
+        cert=..., debug=..., discard_cookies=..., response_class=...,
+        thread=..., curl_options=..., curl_infos=...)
 ```
 
 `ja3="771,4865-...,..."` registers a fingerprint record built from the JA3
@@ -96,9 +97,13 @@ certificate for mTLS, curl's `CURLOPT_SSLCERT`/`CURLOPT_SSLKEY`.
   are not checked; everything else, including the TLS ClientHello, is
   unchanged.
 - `session.websocket(url)` returns a `WebSocket` with `send_text` /
-  `send_bytes`, `recv()` (a `{"kind","body","body_is_text"}` frame) and
-  `close()`. The upgrade carries the profile's ClientHello and the preset's
-  WebSocket headers, because it goes through the same emulated client.
+  `send_bytes`, `recv()` returning curl_cffi's `(payload, flags)` tuple,
+  `recv_str()` / `recv_json()`, and `close()`. The raw engine frame (a
+  `{"kind","body","body_is_text"}` dict) stays available as `socket.frames()`.
+  The upgrade carries the profile's ClientHello and the preset's WebSocket
+  headers, because it goes through the same emulated client.
+- `session.stream(method, url, ...)` is a context manager (`with ... as r:`),
+  exactly curl_cffi's shape; `AsyncSession.stream` is its async twin.
 - `stream=True` reads the body through the engine's chunk callback, so large
   responses are consumed incrementally instead of as one JSON document.
 - `profile` is any name from `requests_core.profiles()`: the 48 presets
@@ -120,10 +125,19 @@ certificate for mTLS, curl's `CURLOPT_SSLCERT`/`CURLOPT_SSLKEY`.
 - `Session.cookie_jar()` returns the engine's jar with each cookie's
   attributes (name, value, domain, path, secure, http_only, expires);
   `Session.options()` reports the handle's settings.
-- `Response` exposes `status_code`, `http_version`, `url`, `headers`
-  (case-insensitive), `text`, `content`, `json()`, `iter_content()`,
-  `iter_lines()`, `raise_for_status()`, `ok`, `cookies`, `redirects`. A
-  non-UTF-8 body comes back as bytes through `content`; `text` raises for it.
+- `Response` exposes `status_code`, `http_version` (curl's version number,
+  the printable form in `version_text`), `url`, `headers` (case-insensitive,
+  repeated names kept, `raw` as bytes), `text`, `content`, `json()`,
+  `iter_content()`, `iter_lines()`, `raise_for_status()`, `ok`, `cookies` (a
+  `Cookies`), `redirects`, `history`. A non-UTF-8 body comes back as bytes
+  through `content`; `text` raises for it until an encoding is set.
+- `Cookies` and `Headers` are curl_cffi's containers: `Cookies` wraps a
+  `CookieJar` (domain/path scoping, `get_dict(domain=)`, the `__Secure-` /
+  `__Host-` prefix rules, `CookieConflict` on an ambiguous `get`), and
+  `Headers` keeps every repeated name (`multi_items()`, `get_list()`,
+  `raw` as `[(bytes, bytes)]`).
+- `CurlOpt`, `CurlInfo`, `CurlECode`, `CurlHttpVersion`, `CurlSslVersion`,
+  `CurlFollow` and `CurlMOpt` are exported with libcurl's numeric values.
 
 Form encoding, multipart, Basic auth and cookies are assembled in Python
 (`requests_core/_encode.py`), the way curl_cffi does it, so they work without

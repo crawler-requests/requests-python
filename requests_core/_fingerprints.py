@@ -39,3 +39,13 @@ class RetryStrategy:
     delay: float = 0.0
     jitter: float = 0.0
     backoff: str = "linear"
+
+    def __post_init__(self) -> None:
+        if self.count < 0:
+            raise ValueError("retry.count must be >= 0")
+        if self.delay < 0:
+            raise ValueError("retry.delay must be >= 0")
+        if self.jitter < 0:
+            raise ValueError("retry.jitter must be >= 0")
+        if self.backoff not in ("linear", "exponential"):
+            raise ValueError("retry.backoff must be 'linear' or 'exponential'")

@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import difflib
 import json as _json
+from contextlib import asynccontextmanager, contextmanager
 import warnings
 import os
 import time
@@ -256,52 +257,20 @@ def _header_pairs(headers: Mapping[str, Any] | Iterable[Sequence[str]] | None) -
     return pairs
 
 
-class _CookieJar:
-    """A per-session cookie store on top of :class:`http.cookiejar.CookieJar`.
-
-    The engine's own jar carries the cookies it received; this one holds what
-    the caller supplied (a requests-style jar, a ``curl_cffi.Cookies``, or a
-    plain dict) and merges it into each request's ``Cookie`` header. Cookies
-    set by a response still travel through the engine's jar, unchanged.
-    """
-
-    def __init__(self, source: Any = None) -> None:
-        self._jar = CookieJar()
-        if source is not None:
-            self.update(source)
-
-    def update(self, source: Any) -> "_CookieJar":
-        if isinstance(source, CookieJar):
-            for cookie in source:
-                self._jar.set_cookie(cookie)
-        elif isinstance(source, _cookies.Cookies):
-            for name, value in source.raw_items():
-                self._jar.set_cookie(_plain_cookie(str(name), str(value)))
-        else:
-            for name, value in source.items():
-                self._jar.set_cookie(_plain_cookie(str(name), str(value)))
-        return self
-
-    def merge(self, request_cookies: Any) -> dict[str, str]:
-        """The jar's cookies, overlaid with the per-request ones."""
-        merged = {cookie.name: cookie.value for cookie in self._jar}
-        if request_cookies is None:
-            return merged
-        if isinstance(request_cookies, Mapping):
-            merged.update({str(name): str(value) for name, value in request_cookies.items()})
-            return merged
-        try:
-            items = request_cookies.items()
-        except AttributeError:
-            items = request_cookies
-        merged.update({str(name): str(value) for name, value in items})
-        return merged
-
-
-def _plain_cookie(name: str, value: str) -> Cookie:
-    """A domain-less cookie: it applies to every request of this session."""
-    return Cookie(0, name, value, None, False, "", False, False, "/", True, False, None,
-                  True, None, None, {})
+def _cookie_pairs(source: Any) -> dict[str, str]:
+    """Flatten any ``cookies=`` shape to a name -> value dict."""
+    if source is None:
+        return {}
+    if isinstance(source, _cookies.Cookies):
+        return source.get_dict()
+    if isinstance(source, CookieJar):
+        return {cookie.name: cookie.value for cookie in source}
+    if isinstance(source, dict):
+        return {str(name): str(value) for name, value in source.items()}
+    try:
+        return {str(name): str(value) for name, value in source.items()}
+    except AttributeError:
+        return {str(name): str(value) for name, value in source}
 
 
 def _decode_with(response: "Response", encoding: Any) -> None:
@@ -313,12 +282,17 @@ def _decode_with(response: "Response", encoding: Any) -> None:
         return
     raw = response.content
     if callable(encoding):
-        response._body_text = encoding(raw)
-    else:
-        response._body_text = raw.decode(encoding, "replace")
+        # The callable's return value is read by `Response.encoding`, which
+        # decides "codec name or decoded text"; the body text stays as it was
+        # decoded at the engine boundary.
+        response.pop_text()
+        return
+    response._body_text = raw.decode(encoding, "replace")
     response._body_is_text = True
     response._body_bytes = raw
-    response.encoding_used = encoding if isinstance(encoding, str) else "custom"
+    response.content = raw
+    response.pop_text()
+    response.encoding_used = encoding
 
 
 def _check_filesize(response: "Response", limit: int | None) -> None:
@@ -360,37 +334,6 @@ NOT_SET = _NotSet()
 utils.NOT_SET = NOT_SET
 
 
-class _StreamContext:
-    """What :meth:`Session.stream` returns.
-
-    Usable both ways curl_cffi's is: ``with session.stream(...) as r:`` and
-    ``for r in session.stream(...):`` (it yields the one response, then closes
-    it). A plain ``Response`` is lazy enough here to serve both, this just adds
-    the iterator protocol on top of its context-manager protocol.
-    """
-
-    def __init__(self, response: "Response") -> None:
-        self._response = response
-        self._iterated = False
-
-    def __enter__(self) -> "Response":
-        return self._response
-
-    def __exit__(self, *_exc: Any) -> None:
-        self._response.close()
-
-    def __iter__(self) -> Any:
-        if self._iterated:
-            return iter(())
-        self._iterated = True
-        return iter((self._response,))
-
-    # Attribute access reads through, so a caller can also treat it as a
-    # Response when it did not use `with`.
-    def __getattr__(self, name: str) -> Any:
-        return getattr(self._response, name)
-
-
 class Session:
     """A client handle for one profile, reusing connections and cookies.
 
@@ -399,8 +342,6 @@ class Session:
     engine call blocks the calling thread, so use one :class:`Session` per
     thread, or let :func:`request` build a short-lived one per call.
     """
-
-    cookies: Any = None
 
     # Example:
     #
@@ -412,29 +353,81 @@ class Session:
     _request_options: dict[str, Any] = {}
     _retry_statuses: set[int] | None = None
 
-    def __init__(self, profile: str | None = None, *, library: Library | None = None,
-                 timeout: float | None = None, verify: bool = True,
-                 proxy: str | None = None, headers: Mapping[str, Any] | None = None,
-                 http1: bool = False, follow_safe: bool = False,
-                 base_url: str | None = None, retry: int = 0,
-                 raise_for_status: bool = False, proxy_auth: Any = None,
-                 max_filesize: Any = 0, cookies: Any = None,
-                 interface: str | None = None, cert: Any = None,
-                 default_headers: bool = True, akamai: str | None = None,
-                 perk: str | None = None,
-                 extra_fp: Any = None, http_version: str | None = None,
-                 retry_statuses: Any = None, max_recv_speed: Any = 0,
-                 trust_env: bool = True, proxies: Any = None,
-                 params: Any = None, auth: Any = None,
-                 allow_redirects: bool = True, max_redirects: int | None = None,
-                 impersonate: str | None = None, ja3: str | None = None,
-                 default_encoding: Any = "utf-8",
-                 curl_options: Any = None, curl_infos: Any = None,
-                 _pkcs12: tuple[str, str] | None = None) -> None:
+    def __init__(self, profile: str | None = None, **kwargs: Any) -> None:
+        """A session for one preset.
+
+        ``profile`` is the fingerprint preset (first positional argument).
+        Every other keyword is curl_cffi's: the request-shaping ones
+        (``timeout``, ``verify``, ``proxy``, ``headers``, ``retry``, …) plus
+        the ones curl_cffi only accepts at construction (``debug``,
+        ``discard_cookies``, ``response_class``, ``thread``,
+        ``use_thread_local_curl``). ``curl=`` takes a prebuilt handle and is
+        accepted for signature parity.
+        """
+        # curl_cffi's first positional parameter is `curl` (a prebuilt handle),
+        # so a non-str first argument is accepted and ignored; the preset falls
+        # back to the default. Engine handles are not interchangeable between
+        # the two packages, so nothing could be meaningfully carried over.
+        if profile is not None and not isinstance(profile, str):
+            profile = None
         if profile is None:
             profile = get_default_profile()
-        if impersonate:
-            profile = impersonate.partition(":")[0]
+        library = kwargs.pop("library", None)
+        timeout = kwargs.pop("timeout", 30)
+        verify = kwargs.pop("verify", True)
+        proxy = kwargs.pop("proxy", None)
+        headers = kwargs.pop("headers", None)
+        http1 = kwargs.pop("http1", False)
+        follow_safe = kwargs.pop("follow_safe", False)
+        base_url = kwargs.pop("base_url", None)
+        retry = kwargs.pop("retry", 0)
+        raise_for_status = kwargs.pop("raise_for_status", False)
+        proxy_auth = kwargs.pop("proxy_auth", None)
+        max_filesize = kwargs.pop("max_filesize", 0)
+        cookies = kwargs.pop("cookies", None)
+        interface = kwargs.pop("interface", None)
+        cert = kwargs.pop("cert", None)
+        default_headers = kwargs.pop("default_headers", True)
+        akamai = kwargs.pop("akamai", None)
+        perk = kwargs.pop("perk", None)
+        extra_fp = kwargs.pop("extra_fp", None)
+        http_version = kwargs.pop("http_version", None)
+        retry_statuses = kwargs.pop("retry_statuses", None)
+        max_recv_speed = kwargs.pop("max_recv_speed", 0)
+        trust_env = kwargs.pop("trust_env", True)
+        proxies = kwargs.pop("proxies", None)
+        params = kwargs.pop("params", None)
+        auth = kwargs.pop("auth", None)
+        allow_redirects = kwargs.pop("allow_redirects", True)
+        max_redirects = kwargs.pop("max_redirects", 30)
+        impersonate = kwargs.pop("impersonate", None)
+        ja3 = kwargs.pop("ja3", None)
+        default_encoding = kwargs.pop("default_encoding", "utf-8")
+        curl_options = kwargs.pop("curl_options", None)
+        curl_infos = kwargs.pop("curl_infos", None)
+        pkcs12 = kwargs.pop("_pkcs12", None)
+        self.debug = bool(kwargs.pop("debug", False))
+        self.discard_cookies = bool(kwargs.pop("discard_cookies", False))
+        self.response_class = kwargs.pop("response_class", None) or Response
+        thread = kwargs.pop("thread", None)
+        kwargs.pop("use_thread_local_curl", None)
+        prebuilt_curl = kwargs.pop("curl", None)
+        # `Session(curl_obj)` in curl_cffi: the first positional argument is a
+        # handle, not a profile. A str is a profile; anything else is ignored
+        # (the engine objects are not interchangeable between the two packages).
+        if profile is not None and not isinstance(profile, str):
+            prebuilt_curl = prebuilt_curl or profile
+            profile = None
+        if kwargs:
+            raise TypeError(f"Session() got unexpected keyword arguments: {sorted(kwargs)}")
+        if thread is not None:
+            if thread not in ("eventlet", "gevent"):
+                raise ValueError(f"thread must be 'eventlet' or 'gevent', not {thread!r}")
+            # curl_cffi swaps c.perform into that library's thread pool. The
+            # engine call is already blocking, so a thread pool adds nothing;
+            # the name is accepted and the warning says so.
+            warnings.warn(f"thread={thread!r} is accepted but the engine call already blocks "
+                          f"the caller; no eventlet/gevent pool is used", stacklevel=2)
         # `verify=False` is ABI 3's `insecure` key: the connector skips the
         # certificate chain and hostname checks, the ClientHello is unchanged.
         options: dict[str, Any] = {}
@@ -458,8 +451,8 @@ class Session:
             proxy = _proxy_with_credentials(proxy, user, password)
         if interface is not None:
             options["interface"] = interface
-        if _pkcs12 is not None:
-            options["pkcs12_base64"], password = _pkcs12
+        if pkcs12 is not None:
+            options["pkcs12_base64"], password = pkcs12
             if password:
                 options["pkcs12_password"] = password
         elif cert is not None:
@@ -486,7 +479,7 @@ class Session:
             raise ValueError("perk= is not supported: the engine has no PERK parser (use ja3= or akamai=)")
         if extra_fp is not None:
             _extra_fp_options(options, extra_fp)
-        if http_version is not None and str(http_version).lower() in ("v1", "1.1", "http/1.1", "http1"):
+        if http_version is not None and _http_version_option(http_version)[0] == _HTTP_V1:
             options["http1_only"] = True
         if headers:
             options["headers"] = _header_pairs(headers)
@@ -496,6 +489,7 @@ class Session:
         self._follow_safe = follow_safe
         options["follow_safe"] = follow_safe
         self._options: dict[str, Any] = options
+        self.follow_safe = follow_safe
         self.base_url = base_url.rstrip("/") if base_url else None
         if base_url:
             options["base_url"] = base_url.rstrip("/")
@@ -504,7 +498,9 @@ class Session:
         self.max_recv_speed = int(max_recv_speed or 0)
         self.raise_for_status = raise_for_status
         self.max_filesize = _response_limit(max_filesize)
-        self.cookies = _CookieJar(cookies)
+        self._cookies = Cookies(cookies)
+        if impersonate:
+            profile = impersonate.partition(":")[0]
         self.profile = profile
         self._base_profile = profile
         self._lib = library or default_library()
@@ -551,6 +547,15 @@ class Session:
         self.proxy_auth = proxy_auth
         self._built_options = {k: v for k, v in self._handle_options().items() if k != "_profile"}
         self._built_profile = self._base_profile
+
+    @property
+    def cookies(self) -> "Cookies":
+        """The session's cookie jar (curl_cffi's mutable ``Cookies``)."""
+        return self._cookies
+
+    @cookies.setter
+    def cookies(self, value: Any) -> None:
+        self._cookies = value if isinstance(value, Cookies) else Cookies(value)
 
     def _handle_options(self) -> dict[str, Any]:
         """The handle-level options implied by the session's current attributes."""
@@ -630,8 +635,7 @@ class Session:
             headers = merged
         auth = self.auth if auth is None else auth
         if cookies is None:
-            jar = self.cookies.merge(None)
-            cookies = jar or None
+            cookies = self.cookies.get_dict() or None
         if isinstance(timeout, _NotSet):
             timeout = self.timeout
         elif timeout is None:
@@ -694,8 +698,8 @@ class Session:
                     "multipart= cannot be combined with files=, data= or json=; "
                     "use one body source")
             files = multipart.as_files() if isinstance(multipart, CurlMime) else multipart
-        if quote:
-            url = quote_path_and_params(url, quote)
+        if quote is not False and quote:
+            url = quote_path_and_params(url, str(quote))
         if retries is not None:
             attempts = max(0, int(retries))
         self._request_timeout = timeout if isinstance(timeout, (int, float)) or timeout is None else None
@@ -706,7 +710,10 @@ class Session:
             self._request_options["max_recv_speed"] = rate
         if http3 is not None:
             self._request_options["http3"] = _http3_option(http3)
-        if max_redirects is not None:
+        if max_redirects is not None and int(max_redirects) != 30:
+            # The engine's own `max_redirects` installs a follow policy of its
+            # own, which follows *and* records no hop history. 30 is the
+            # engine's (and curl_cffi's) default, so only another value travels.
             self._request_options["max_redirects"] = int(max_redirects)
         overrides_hint: dict[str, Any] = {}
         if akamai is not None:
@@ -714,10 +721,23 @@ class Session:
         if perk is not None:
             raise ValueError("perk= is not supported: the engine has no PERK parser (use ja3= or akamai=)")
         if http_version is not None:
-            # "v1"/"1.1"/"HTTP/1.1" all mean the same thing here: the engine's
-            # request call can force HTTP/1.1 and nothing else.
-            if str(http_version).lower() in ("v1", "1.1", "http/1.1", "http1"):
+            # curl_cffi accepts both spellings: its own literals and the
+            # CurlHttpVersion enum's integer members (12 defines them).
+            version, h3 = _http_version_option(http_version)
+            if version == _HTTP_V1:
                 self._request_options["http1_only"] = True
+            elif version == _HTTP_V3:
+                # The engine's QUIC path takes the authority, not a flag; the
+                # URL's own host:port is what it connects to.
+                from urllib.parse import urlsplit
+                parts = urlsplit(url)
+                self._request_options["http3"] = {"addr": parts.netloc, "path": parts.path or "/"}
+                if not h3:
+                    # `v3` (unlike `v3only`) makes libcurl fall back to h2/h1;
+                    # the engine's per-request options have no fallback switch,
+                    # so say so rather than sending a strict h3 request.
+                    warnings.warn("http_version='v3' falls back to h2/h1 in curl_cffi; the engine's "
+                                  "per-request options only offer strict h3 (use 'v3only')", stacklevel=2)
         if proxy is None and proxies is not None:
             proxy = _pick_proxy(proxies, url)
         if proxy is None and self.proxies:
@@ -770,9 +790,9 @@ class Session:
             max_filesize = _response_limit(max_filesize)
         if max_filesize is None:
             max_filesize = self.max_filesize
-        jar_cookies = self.cookies.merge(None)
+        jar_cookies = self.cookies.get_dict()
         if jar_cookies:
-            cookies = self.cookies.merge(cookies)
+            cookies = {**jar_cookies, **_cookie_pairs(cookies)}
 
         response = None
         last_error: ResponseError | None = None
@@ -804,6 +824,7 @@ class Session:
             # The typed exception (DNS, TLS, timeout, ...) carries the engine's
             # own message, so the cause is not lost in a generic string.
             raise last_error or ResponseError(f"request failed: {url}")
+        response.default_encoding = default_encoding
         _check_filesize(response, max_filesize)
         _decode_with(response, default_encoding)
         if content_callback is not None:
@@ -836,7 +857,7 @@ class Session:
                 pass  # the same JA3 was registered by an earlier request
             profile = record["name"]
         temp = Session(profile=profile, library=self._lib,
-                       cookies=self.cookies.merge(None),
+                       cookies=self.cookies.copy(),
                        max_filesize=self.max_filesize, **_session_kwargs(options))
         try:
             temp._retry_statuses = self.retry_statuses
@@ -854,6 +875,7 @@ class Session:
             response = temp._build_and_send(method, url, headers=headers, body=body,
                                             json=json, data=data, files=files,
                                             cookies=cookies, auth=auth, allow_redirects=allow_redirects)
+            response.default_encoding = default_encoding
             _check_filesize(response, max_filesize or temp.max_filesize)
             _decode_with(response, default_encoding)
             if content_callback is not None:
@@ -919,8 +941,13 @@ class Session:
             allow_redirects = True
         if allow_redirects != self._open_allow_redirects:
             self._handle.close()
-            self._handle = Handle(self._lib, self.profile,
-                                  self._options if allow_redirects else self._options_without_follow())
+            options = self._handle_options()
+            options.pop("_profile", None)
+            if not allow_redirects:
+                options.pop("follow_safe", None)
+            self._handle = Handle(self._lib, self.profile, options or None)
+            self._built_options = options
+            self._built_profile = self.profile
             self._open_allow_redirects = allow_redirects
 
         pairs = _header_pairs(headers)
@@ -974,13 +1001,25 @@ class Session:
         # `Response.history` reads. A per-request opt-out always travels.
         if allow_redirects is False:
             options["allow_redirects"] = False
-        elif allow_redirects is True and not self._open_allow_redirects:
-            options["allow_redirects"] = True
-        if max_redirects is not None:
+            # The engine's `max_redirects` installs a follow policy and wins
+            # over `allow_redirects: false`, so it must not be sent with it.
+            max_redirects = None
+        # Follow is the handle's own policy (built from `follow_safe`), and
+        # that is also what makes the engine record the hop history this
+        # package reads. Naming `allow_redirects: true` per request follows but
+        # records nothing, so only the opt-out travels.
+        if max_redirects is not None and int(max_redirects) != 30:
+            # The engine's own `max_redirects` installs a follow policy of its
+            # own, which follows *and* records no hop history. Its default
+            # (and curl_cffi's) is 30, so only a different value has to travel.
             options["max_redirects"] = int(max_redirects)
         if self._request_timeout is not None:
             options["timeout_ms"] = int(self._request_timeout * 1000)
         options.update(self._request_options)
+        if options.get("allow_redirects") is False:
+            # A per-request max_redirects arrives through _request_options; the
+            # engine's follow policy it installs would win over the opt-out.
+            options.pop("max_redirects", None)
         before = len(self._handle.activity().get("redirects", []))
         reply = self._handle.request_with_options(method, url, options)
         return self._finish(reply, self._handle, redirects_from=before)
@@ -1049,12 +1088,16 @@ class Session:
         if self._pending_head is None:
             raise ResponseError("the stream ended before a response head arrived")
         joined = b"".join(chunks)
-        response = Response({**self._pending_head, "body": "", "body_is_text": True})
+        response = self._response_of({**self._pending_head, "body": "", "body_is_text": True})
+        response.default_encoding = default_encoding
         response._body_text = joined.decode("utf-8", "replace")
         response._body_bytes = joined
         response._body_is_text = True
+        response.content = joined
+        if default_encoding not in (None, "utf-8"):
+            _decode_with(response, default_encoding)
         activity = self._handle.activity()
-        response.cookies = _cookies_view(_parse_cookie_changes(activity.get("cookies", [])))
+        response.cookies = _response_cookies(activity.get("cookies", []), self._handle)
         response.redirects = list(activity.get("redirects", []))
         _check_filesize(response, max_filesize)
         _decode_with(response, default_encoding)
@@ -1108,14 +1151,19 @@ class Session:
         """curl_cffi's QUERY verb ( RFC 9110 ``QUERY``, used by some APIs)."""
         return self.request("QUERY", url, **kwargs)
 
+    @contextmanager
     def stream(self, method: str, url: str, **kwargs: Any) -> Any:
-        """``with session.stream(...) as r:`` — a request with ``stream=True``.
+        """``with session.stream(...) as r:``, exactly curl_cffi's shape.
 
-        The response is complete when it is returned (see
-        :meth:`Response.iter_content`), and ``Response`` is a context manager,
-        so the ``with`` form works the same way it does in curl_cffi.
+        curl_cffi decorates its generator with ``@contextmanager``, so the
+        supported form is the ``with`` block (and ``next(gen)`` on the context
+        manager is not); the response is closed on the way out.
         """
-        return _StreamContext(self.request(method, url, stream=True, **kwargs))
+        response = self.request(method, url, stream=True, **kwargs)
+        try:
+            yield response
+        finally:
+            response.close()
 
     def ws_connect(self, url: str, on_message: Any = None, on_error: Any = None,
                    on_open: Any = None, on_close: Any = None, **kwargs: Any) -> "WebSocket":
@@ -1127,24 +1175,8 @@ class Session:
         socket closes or a callback raises.
         """
         socket = self.websocket(url, headers=kwargs.pop("headers", None))
-        if on_open is not None:
-            on_open(socket)
-        try:
-            while True:
-                frame = socket.recv()
-                if frame["kind"] == "close":
-                    break
-                if on_message is not None:
-                    on_message(socket, frame)
-        except Exception as error:  # noqa: BLE001 - curl_cffi forwards every error
-            if on_error is not None:
-                on_error(socket, error)
-            else:
-                raise
-        finally:
-            socket.close()
-            if on_close is not None:
-                on_close(socket)
+        socket.run_forever(on_open=on_open, on_message=on_message, on_error=on_error,
+                           on_close=on_close)
         return socket
 
     def upkeep(self) -> int:
@@ -1177,10 +1209,21 @@ class Session:
         """Cookie changes and redirect history recorded by this handle."""
         return self._handle.activity()
 
+    def _response_of(self, reply: dict[str, Any]) -> Response:
+        """Build the response, honouring curl_cffi's ``response_class=``."""
+        return (self.response_class or Response)(reply)
+
     def _finish(self, reply: dict[str, Any], handle: Handle, redirects_from: int = 0) -> Response:
-        response = Response(reply)
+        response = self._response_of(reply)
         activity = handle.activity()
-        response.cookies = _cookies_view(_parse_cookie_changes(activity.get("cookies", [])))
+        response.cookies = _response_cookies(activity.get("cookies", []), handle)
+        if not getattr(self, "discard_cookies", False):
+            # curl_cffi folds the engine's jar back into the session jar, so
+            # the next request's Cookie header and `session.cookies` agree.
+            for cookie in response.cookies:
+                self.cookies.set(cookie, response.cookies.get(cookie),
+                                 domain=response.cookies.attributes(cookie).get("Domain", ""),
+                                 path=response.cookies.attributes(cookie).get("Path", "/"))
         # The handle accumulates its whole life; only this request's hops count.
         response.redirects = list(activity.get("redirects", []))[redirects_from:]
         response.history = _redirect_history(response.redirects)
@@ -1242,17 +1285,21 @@ class WebSocket:
     """A socket opened by :meth:`Session.websocket`.
 
     Frames are sent and received synchronously through the same native handle,
-    so a `WebSocket` is not thread-safe either.
+    so a ``WebSocket`` is not thread-safe either.
+
+    The receive side has two shapes: ``recv()`` / ``recv_str()`` / ``recv_json()``
+    return curl_cffi's ``(payload, flags)`` and decoded strings, and
+    ``frames()`` returns this package's original dict view
+    (``{"kind", "body", "body_is_text"}``) for callers that used it.
     """
 
-    def __init__(self, handle: Any = None, *, autoclose: bool = True,
+    def __init__(self, curl: Any = None, *, autoclose: bool = True,
                  skip_utf8_validation: bool = False, debug: bool = False,
                  on_open: Any = None, on_close: Any = None, on_data: Any = None,
                  on_message: Any = None, on_error: Any = None) -> None:
-        """``handle`` is the engine handle (what :meth:`Session.websocket`
-        passes) or a curl-like object; the callbacks are accepted for
-        signature parity and called by :meth:`run_forever`."""
-        self._handle = handle
+        """``curl`` is the engine handle (what :meth:`Session.websocket` passes);
+        the callbacks are called by :meth:`run_forever`."""
+        self._handle = curl
         self.autoclose = autoclose
         self.skip_utf8_validation = skip_utf8_validation
         self.debug = debug
@@ -1261,52 +1308,142 @@ class WebSocket:
         self.on_data = on_data
         self.on_message = on_message
         self.on_error = on_error
+        self.keep_running = True
+        self._close_code = WsCloseCode.OK
+        self._close_reason = ""
+        self._closed = False
 
-    def send(self, payload: Any, flags: Any = None) -> None:
-        """Send a frame; ``flags`` carries curl's CURLWS_* bits (ignored here).
+    # Constructor-assigned on purpose, so `dir(WebSocket)` carries them the
+    # way curl_cffi's class does (it declares them in __init__ only).
+    autoclose: bool = True
+    skip_utf8_validation: bool = False
+    debug: bool = False
+    keep_running: bool = True
 
-        A ``str`` is a text frame, anything bytes-like is binary.
+    # -- sending ------------------------------------------------------------
+    def send(self, payload: Any, flags: Any = None) -> int:
+        """Send a frame; ``flags`` selects text vs binary (curl's CURLWS_* bits).
+
+        A ``str`` payload is a text frame, bytes-like is binary, unless
+        ``flags`` says otherwise.
         """
-        binary = isinstance(payload, (bytes, bytearray, memoryview))
-        data = bytes(payload) if binary else str(payload).encode("utf-8")
-        self._handle.websocket_send(data, binary=binary)
+        flags = CurlWsFlag.BINARY if flags is None else int(flags)
+        if flags & CurlWsFlag.CLOSE:
+            self.keep_running = False
+        if self.closed:
+            raise WebSocketClosed("WebSocket is already closed")
+        data = payload.encode("utf-8") if isinstance(payload, str) else bytes(payload)
+        self._handle.websocket_send(data, binary=not bool(flags & CurlWsFlag.TEXT))
+        return len(data)
 
-    def send_text(self, text: str) -> None:
-        self._handle.websocket_send(text.encode("utf-8"), binary=False)
+    def send_text(self, text: str) -> int:
+        return self.send(text, CurlWsFlag.TEXT)
 
-    def send_bytes(self, payload: bytes) -> None:
-        self._handle.websocket_send(payload, binary=True)
+    def send_bytes(self, payload: bytes) -> int:
+        return self.send(payload, CurlWsFlag.BINARY)
 
     # curl_cffi spells this one ``send_binary``.
     send_binary = send_bytes
 
-    # Accepted for signature parity; the engine always validates UTF-8.
-    skip_utf8_validation: bool = False
+    def send_str(self, payload: str) -> int:
+        return self.send(payload, CurlWsFlag.TEXT)
 
-    # curl_cffi's callback loop helper: call on_open once, then feed every
-    # frame to on_message until close (or a callback raises).
-    def run_forever(self, url: str | None = None, on_message: Any = None, on_error: Any = None,
+    def send_json(self, payload: Any, dumps: Any = None) -> int:
+        """Send an object as a text frame (``dumps`` overrides the serialiser)."""
+        return self.send_str((dumps or _json.dumps)(payload))
+
+    def ping(self, payload: Any = b"") -> int:
+        """Send a ping frame."""
+        return self.send(payload, CurlWsFlag.PING)
+
+    # -- receiving ----------------------------------------------------------
+    def _frame(self) -> dict[str, Any]:
+        """One raw engine frame (this package's original dict shape)."""
+        return self._handle.websocket_recv()
+
+    def frames(self) -> dict[str, Any]:
+        """The engine's frame dict: ``kind`` is ``"text"``/``"binary"``/``"close"``.
+
+        ``body`` is text for a UTF-8 frame and lowercase hex for a binary one.
+        This is the view this package returned from ``recv()`` before it
+        switched to curl_cffi's tuple; it stays available by this name.
+        """
+        frame = self._frame()
+        if frame["kind"] == "close":
+            self._closed = True
+        return frame
+
+    def recv(self) -> tuple[bytes, int]:
+        """Receive one frame as ``(payload, flags)``, as curl_cffi returns it."""
+        frame = self.frames()
+        if frame["kind"] == "close":
+            if self.autoclose:
+                self.close()
+            return b"", CurlWsFlag.CLOSE
+        text = bool(frame["body_is_text"])
+        raw = frame["body"].encode("utf-8") if text else bytes.fromhex(frame["body"])
+        return raw, (CurlWsFlag.TEXT if text else CurlWsFlag.BINARY)
+
+    def recv_fragment(self) -> tuple[bytes, Any]:
+        """One fragment; the engine delivers whole frames, so one frame is one."""
+        return self.recv()
+
+    def recv_str(self) -> str:
+        """The next text frame; a non-text frame raises like curl_cffi."""
+        data, flags = self.recv()
+        if flags & CurlWsFlag.CLOSE:
+            return ""
+        if not flags & CurlWsFlag.TEXT:
+            raise WebSocketError("Not valid text frame", WsCloseCode.INVALID_DATA)
+        return data.decode("utf-8")
+
+    def recv_json(self, loads: Any = None) -> Any:
+        """Parse the next text frame as JSON (``loads`` overrides the parser)."""
+        return (loads or _json.loads)(self.recv_str())
+
+    def recv_text(self) -> str:
+        data, flags = self.recv()
+        if flags & CurlWsFlag.CLOSE:
+            return ""
+        return data.decode("utf-8", "replace")
+
+    # -- lifecycle ----------------------------------------------------------
+    def run_forever(self, url: str = "", on_message: Any = None, on_error: Any = None,
+                    on_open: Any = None, on_close: Any = None, on_data: Any = None,
                     keep_running: Any = None, **kwargs: Any) -> None:
+        """Feed every frame to the callbacks until close or a callback raises.
+
+        A socket from :meth:`Session.websocket` is already connected, so ``url``
+        is ignored here; the socket is closed on the way out.
+        """
+        on_open = on_open or self.on_open
+        on_error = on_error or self.on_error
+        on_close = on_close or self.on_close
+        on_data = on_data or self.on_data
+        on_message = on_message or self.on_message
+        if on_open is not None:
+            on_open(self)
         try:
-            while keep_running() if keep_running else True:
-                frame = self.recv()
-                if frame["kind"] == "close":
-                    return
+            while keep_running() if keep_running else self.keep_running:
+                raw, flags = self.recv()
+                if flags & CurlWsFlag.CLOSE:
+                    break
+                if on_data is not None:
+                    on_data(self, raw, flags)
                 if on_message is not None:
-                    on_message(self, frame)
-        except Exception as error:  # noqa: BLE001
+                    on_message(self, raw.decode("utf-8", "replace") if flags & CurlWsFlag.TEXT else raw)
+        except Exception as error:  # noqa: BLE001 - curl_cffi forwards every error
             if on_error is not None:
                 on_error(self, error)
             else:
                 raise
+        finally:
+            self.close()
+            if on_close is not None:
+                on_close(self, int(self._close_code), self._close_reason)
+        return self
 
-    # Fragment-level receive (curl_cffi's recv_fragment); the engine delivers
-    # whole frames, so one frame is one fragment.
-    def recv_fragment(self, **kwargs: Any) -> bytes:
-        reply = self.recv()
-        return reply["body"].encode() if reply["body_is_text"] else bytes.fromhex(reply["body"])
-
-    def connect(self, url: str | None = None, *, headers: Any = None, cookies: Any = None,
+    def connect(self, url: str = "", *, headers: Any = None, cookies: Any = None,
                 params: Any = None, auth: Any = None, timeout: Any = None,
                 allow_redirects: Any = None, max_redirects: Any = None, proxies: Any = None,
                 proxy: Any = None, proxy_auth: Any = None, verify: Any = None,
@@ -1314,7 +1451,7 @@ class WebSocket:
                 ja3: Any = None, akamai: Any = None, perk: Any = None, extra_fp: Any = None,
                 default_headers: Any = None, http_version: Any = None, interface: Any = None,
                 cert: Any = None, max_recv_speed: Any = None, quote: Any = None,
-                curl_options: Any = None, **kwargs: Any) -> bool:
+                curl_options: Any = None, debug: Any = None, **kwargs: Any) -> bool:
         """curl_cffi's ``connect(url, ...)``: this socket is already open.
 
         curl_cffi opens the socket here; a socket from
@@ -1326,57 +1463,9 @@ class WebSocket:
     def terminate(self) -> None:
         self.close()
 
-    # Accepted for signature parity.
-    autoclose: bool = True
-    debug: bool = False
-    keep_running: bool = True
-
     @property
     def curl(self) -> Any:
         return self._handle
-
-    def recv_str(self) -> str | None:
-        """The next text frame, or None on close."""
-        reply = self.recv()
-        if reply["kind"] == "close":
-            return None
-        if reply["body_is_text"]:
-            return reply["body"]
-        return bytes.fromhex(reply["body"]).decode("utf-8", "replace")
-
-    def recv_json(self, loads: Any = None) -> Any:
-        """Parse the next text frame as JSON (``loads`` overrides the parser)."""
-        text = self.recv_str()
-        if text is None:
-            return None
-        return (loads or _json.loads)(text)
-
-    def send_str(self, payload: str) -> None:
-        """Send a text frame (curl_cffi's ``send_str``)."""
-        self._handle.websocket_send(payload.encode("utf-8"), binary=False)
-
-    def send_json(self, payload: Any, dumps: Any = None) -> None:
-        """Send an object as a text frame (``dumps`` overrides the serialiser)."""
-        encode = dumps if callable(dumps) else _json.dumps
-        self._handle.websocket_send(encode(payload).encode("utf-8"), binary=False)
-
-    def recv(self) -> dict[str, Any]:
-        """The next frame: ``{"kind","body","body_is_text"}``.
-
-        ``body`` is text for a UTF-8 frame and lowercase hex for a binary one.
-        """
-        reply = self._handle.websocket_recv()
-        return reply
-
-    def recv_text(self) -> str | None:
-        reply = self.recv()
-        if reply["kind"] == "close":
-            return None
-        return reply["body"] if reply["body_is_text"] else bytes.fromhex(reply["body"]).decode("utf-8", "replace")
-
-    def ping(self, payload: bytes = b"") -> None:
-        """Send a ping frame (curl_cffi's ``ping``)."""
-        self._handle.websocket_send(payload, binary=True)
 
     @property
     def closed(self) -> bool:
@@ -1385,7 +1474,7 @@ class WebSocket:
 
     @property
     def close_code(self) -> int:
-        return getattr(self, "_close_code", 1000)
+        return getattr(self, "_close_code", WsCloseCode.OK)
 
     @property
     def close_reason(self) -> str:
@@ -1394,11 +1483,12 @@ class WebSocket:
     def is_alive(self) -> bool:
         return not self.closed
 
-    def close(self, code: int = 1000, message: str = "") -> None:
-        """Close the socket (``code``/``message`` are recorded, not sent)."""
+    def close(self, code: int = int(WsCloseCode.OK), message: Any = b"") -> None:
+        """Close the socket (``code``/``message`` are recorded, then sent by the engine)."""
         self._closed = True
-        self._close_code = int(code)
-        self._close_reason = message
+        self._close_code = int(code) if code else WsCloseCode.OK
+        self._close_reason = message.decode() if isinstance(message, bytes) else str(message)
+        self.keep_running = False
         self._handle.websocket_close()
 
     def __enter__(self) -> "WebSocket":
@@ -1406,6 +1496,15 @@ class WebSocket:
 
     def __exit__(self, *_exc: Any) -> None:
         self.close()
+
+    def __iter__(self) -> "WebSocket":
+        return self
+
+    def __next__(self) -> bytes:
+        raw, flags = self.recv()
+        if flags & CurlWsFlag.CLOSE:
+            raise StopIteration
+        return raw
 
 
 def _session_kwargs(options: Mapping[str, Any]) -> dict[str, Any]:
@@ -1694,6 +1793,34 @@ def _split_timeout(timeout: Any) -> tuple[float | None, dict[str, Any]]:
     return (total, options)
 
 
+_HTTP_V1 = "v1"
+_HTTP_V2 = "v2"
+_HTTP_V3 = "v3"
+
+
+def _http_version_option(version: Any) -> tuple[str | None, bool]:
+    """curl_cffi's ``http_version`` -> this engine's request options.
+
+    curl_cffi accepts literals (``v1`` ``v2`` ``v3`` ``v3only`` ``v2tls``
+    ``v2_prior_knowledge``) and the integer members of ``CurlHttpVersion``.
+    The engine has two switches: force HTTP/1.1 (``http1_only``) and QUIC
+    (``http3``). Returns ``(v1|v2|v3|None, strict)``; ``None`` means "leave the
+    preset's default alone" and ``strict`` is ``v3only``'s no-fallback flag.
+    """
+    if isinstance(version, (int,)) and not isinstance(version, bool):
+        values = {1: "v1_0", 2: "v1", 3: "v2", 4: "v2tls", 5: "v2",
+                  30: "v3", 31: "v3only", 0: None}
+        version = values.get(version, version)
+    text = str(getattr(version, "value", version)).lower()
+    if text in ("v1", "1", "1.0", "1.1", "v1_0", "http/1.0", "http/1.1", "http1"):
+        return _HTTP_V1, False
+    if text in ("v2", "2", "2.0", "v2tls", "v2_prior_knowledge", "http/2", "http2"):
+        return _HTTP_V2, False
+    if text in ("v3", "3", "v3only", "http/3", "http3"):
+        return _HTTP_V3, text == "v3only"
+    return None, False
+
+
 def _http3_option(http3: Any) -> dict[str, Any]:
     """curl_cffi's ``http_version='v3'``: one GET over QUIC to ``addr``."""
     if isinstance(http3, str):
@@ -1833,6 +1960,22 @@ def _parse_cookie_changes(lines: Iterable[str]) -> list[dict[str, Any]]:
     return cookies
 
 
+def _response_cookies(lines: Iterable[str], handle: Any) -> "Cookies":
+    """The response's ``Set-Cookie`` values, as curl_cffi's ``Cookies``.
+
+    The engine reports ``SET`` lines for the cookies a request stored; when a
+    step stored none (a 3xx, say) the handle's own jar is used so
+    ``resp.cookies`` still answers the name/value mapping.
+    """
+    values = _parse_cookie_changes(lines)
+    if not values:
+        try:
+            values = handle.cookies()
+        except Exception:  # noqa: BLE001 - a report-only helper
+            values = []
+    return _cookies_view(values)
+
+
 class AsyncSession:
     """curl_cffi's ``AsyncSession``: the same request surface, awaitable.
 
@@ -1841,9 +1984,20 @@ class AsyncSession:
     curl_cffi's own async wrapper works.
     """
 
-    def __init__(self, **kwargs: Any) -> None:
+    def __init__(self, *, loop: Any = None, async_curl: Any = None,
+                 max_clients: int = 10, **kwargs: Any) -> None:
+        """curl_cffi's async session.
+
+        ``loop``/``async_curl`` are curl_cffi's event-loop and multi-handle
+        objects, which have no engine equivalent; ``max_clients`` bounds how
+        many worker threads may run at once. The cookie jar and per-session
+        defaults are kept by the wrapped synchronous :class:`Session`.
+        """
         self._session = Session(**kwargs)
-        self._loop = None
+        self._loop = loop
+        self.async_curl = async_curl
+        self.max_clients = int(max_clients)
+        self._pool = None
 
     @property
     def cookies(self) -> Any:
@@ -1855,8 +2009,13 @@ class AsyncSession:
 
     async def request(self, method: str, url: str, **kwargs: Any) -> Response:
         import asyncio
-        self._loop = asyncio.get_running_loop()
-        return await self._loop.run_in_executor(None, lambda: self._session.request(method, url, **kwargs))
+        loop = asyncio.get_running_loop()
+        self._loop = loop
+        if self._pool is None:
+            from concurrent.futures import ThreadPoolExecutor
+            self._pool = ThreadPoolExecutor(max_workers=self.max_clients,
+                                            thread_name_prefix="requests-core")
+        return await loop.run_in_executor(self._pool, lambda: self._session.request(method, url, **kwargs))
 
     async def request_with(self, method: str, url: str, **kwargs: Any) -> Response:
         return await self.request(method, url, **kwargs)
@@ -1888,8 +2047,14 @@ class AsyncSession:
     async def query(self, url: str, **kwargs: Any) -> Response:
         return await self.request("QUERY", url, **kwargs)
 
-    async def stream(self, method: str, url: str, **kwargs: Any) -> Response:
-        return await self.request(method, url, stream=True, **kwargs)
+    @asynccontextmanager
+    async def stream(self, method: str, url: str, **kwargs: Any):
+        """``async with session.stream(...) as r:``, exactly curl_cffi's shape."""
+        response = await self.request(method, url, stream=True, **kwargs)
+        try:
+            yield response
+        finally:
+            await response.aclose()
 
     async def ws_connect(self, url: str, **kwargs: Any) -> "WebSocket":
         import asyncio
@@ -1923,6 +2088,9 @@ class AsyncSession:
         import asyncio
         loop = asyncio.get_running_loop()
         await loop.run_in_executor(None, self._session.close)
+        if self._pool is not None:
+            self._pool.shutdown(wait=False)
+            self._pool = None
 
     async def __aenter__(self) -> "AsyncSession":
         return self
@@ -1935,7 +2103,8 @@ class AsyncSession:
 # Module-level convenience, mirroring requests.api
 # ---------------------------------------------------------------------------
 
-def request(method: str, url: str, **kwargs: Any) -> Response:
+def request(method: str, url: str, thread: Any = None, curl_options: Any = None,
+            debug: bool | None = None, **kwargs: Any) -> Response:
     """Send one request with a short-lived session built from the priming kwargs.
 
     ``profile`` defaults to ``chrome150``; ``timeout``, ``verify``, ``proxy``,
@@ -1949,11 +2118,29 @@ def request(method: str, url: str, **kwargs: Any) -> Response:
                       ("profile", "verify", "proxy", "proxy_auth", "http1",
                        "follow_safe", "base_url", "retry", "raise_for_status",
                        "max_filesize", "cookies", "interface", "cert", "trust_env",
-                       "headers", "auth")
+                       "headers", "auth", "curl_options", "debug", "discard_cookies",
+                       "response_class", "use_thread_local_curl")
                       if key in kwargs}
     if timeout is not None and not pairing:
         session_kwargs["timeout"] = kwargs.pop("timeout")
+    session_kwargs.setdefault("allow_redirects", True)
+    # A module verb builds its own session; curl_cffi's constructor has no
+    # redirect switch, so a top-level `allow_redirects` is the session's --
+    # otherwise `Session(allow_redirects=True)` would override it.
+    # curl_cffi's module verb also takes an engine/pool selection and extra
+    # handle options; they are forwarded so `Session(thread=...)` can warn.
+    if thread is not None:
+        session_kwargs["thread"] = thread
+    if curl_options is not None:
+        session_kwargs["curl_options"] = curl_options
+    session_kwargs["debug"] = bool(debug)
+    if "allow_redirects" in kwargs:
+        session_kwargs["allow_redirects"] = kwargs.pop("allow_redirects")
     with Session(**session_kwargs) as session:
+        if "max_redirects" in kwargs:
+            # Same as `allow_redirects`: the module verb's own session must not
+            # replace the caller's per-request value with its default.
+            session.max_redirects = kwargs.pop("max_redirects")
         return session.request(method, url, **kwargs)
 
 
@@ -1992,3 +2179,36 @@ def trace(url: str, **kwargs: Any) -> Response:
 def query(url: str, **kwargs: Any) -> Response:
     """RFC 9110 ``QUERY``: a GET-shaped request that may carry a body."""
     return request("QUERY", url, **kwargs)
+
+
+# -- curl's option / info constants (curl_cffi.requests re-exports them) ------
+from ._const import (CurlECode, CurlFollow, CurlHttpVersion, CurlInfo, CurlMOpt,  # noqa: E402
+                    CurlOpt, CurlSslVersion)
+
+
+def config_warnings(on: bool = False) -> None:  # noqa: D103 - curl_cffi's stub
+    """curl_cffi's warning toggle; this package always shows its warnings."""
+    global _WARNINGS_OFF
+    _WARNINGS_OFF = not on
+
+
+def is_pro() -> bool:  # noqa: D103 - curl_cffi's licensing probe
+    """curl_cffi reports whether its pro wheel is in use; there is no pro build here."""
+    return False
+
+
+# ---------------------------------------------------------------------------
+# The submodules curl_cffi's `requests` package exposes
+# ---------------------------------------------------------------------------
+# `curl_cffi.requests.session`, `.cookies`, `.headers`, `.models`,
+# `.websockets` and `.impersonate` are attributes of the package as well as
+# importable modules; binding them here keeps `dir(requests_core)` and
+# `from requests_core import session` aligned with curl_cffi's.
+from . import cookies as cookies          # noqa: E402,F401
+from . import exceptions as exceptions    # noqa: E402,F401  (bound above, re-exported for dir())
+from . import headers as headers          # noqa: E402,F401
+from . import impersonate as impersonate  # noqa: E402,F401
+from . import models as models            # noqa: E402,F401
+from . import session as session          # noqa: E402,F401
+from . import utils as utils              # noqa: E402,F401
+from . import websockets as websockets    # noqa: E402,F401

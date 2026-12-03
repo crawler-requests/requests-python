@@ -18,7 +18,7 @@ import requests_core as requests  # noqa: E402
 with requests.Session(profile="chrome150") as session:
     r = session.get("https://tls.peet.ws/api/all", stream=True)
     echo = r.json()
-    print("stream:", r.status_code, r.http_version, "bytes:", len(r.content))
+    print("stream:", r.status_code, r.version_text, "bytes:", len(r.content))
     print("ja4:", echo["tls"]["ja4"])
 
 # verify=False is ABI 3's `insecure` key: the certificate chain and hostname

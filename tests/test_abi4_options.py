@@ -85,13 +85,13 @@ def test_max_redirects_allows_a_short_chain(server):
 
 def test_http_version_v1_forces_http_1(server):
     r = rc.get(f"{server.base}/index.html", http_version="v1")
-    assert r.http_version == "HTTP/1.1"
+    assert r.version_text == "HTTP/1.1"
 
 
 def test_request_scoped_options_do_not_leak(server):
     with rc.Session() as session:
-        assert session.get(f"{server.base}/index.html", http_version="v1").http_version == "HTTP/1.1"
-        assert session.get(f"{server.base}/index.html").http_version in ("HTTP/1.1", "HTTP/2.0")
+        assert session.get(f"{server.base}/index.html", http_version="v1").version_text == "HTTP/1.1"
+        assert session.get(f"{server.base}/index.html").version_text in ("HTTP/1.1", "HTTP/2.0")
 
 def test_per_request_proxy_overrides_the_session(server):
     # A proxy that refuses connection proves the override reached the handle.

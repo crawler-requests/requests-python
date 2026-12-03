@@ -1,0 +1,436 @@
+"""curl_cffi-parity behaviours added in this pass, each named after its gap.
+
+The baseline is curl_cffi 0.15.0 (`TODOLIST.md` lists the checklist this file
+guards): constructor keywords only curl_cffi takes, container shapes, the
+``stream()`` context manager, ``http_version`` spellings, and the WebSocket
+frame tuple.
+"""
+from __future__ import annotations
+
+import inspect
+import warnings
+
+import curl_cffi.requests as curl
+import pytest
+
+import requests_core as rc
+from tests.server import Server
+
+
+@pytest.fixture(scope="module")
+def server():
+    instance = Server()
+    yield instance
+    instance.close()
+
+
+# -- constructor keywords curl_cffi accepts ----------------------------------
+
+@pytest.mark.parametrize("kwargs", [
+    {"debug": True},
+    {"discard_cookies": True},
+    {"response_class": None},
+    {"use_thread_local_curl": True},
+    {"curl": None},
+])
+def test_session_accepts_curl_cffi_only_keywords(kwargs):
+    with rc.Session(**kwargs) as session:
+        assert session.wire_profile
+
+
+def test_session_first_positional_may_be_a_curl_handle():
+    # curl_cffi's first parameter is `curl`; a handle object falls back to the
+    # default preset rather than being read as a preset name.
+    with rc.Session(object()) as session:
+        assert session.profile == rc.get_default_profile()
+
+
+def test_module_request_signature_matches_curl_cffi():
+    theirs = inspect.signature(curl.request).parameters
+    ours = inspect.signature(rc.request).parameters
+    assert list(theirs) == list(ours)
+
+
+def test_curl_constants_are_libcurl_numbers():
+    assert rc.CurlOpt.URL == 10002 and rc.CurlOpt.NOSIGNAL == 99
+    assert rc.CurlInfo.RESPONSE_CODE == 2097154
+    assert rc.CurlECode.OPERATION_TIMEDOUT == 28
+    assert rc.CurlFollow.SAFE == 4
+    assert rc.CurlHttpVersion.V3ONLY == 31
+    assert rc.CurlSslVersion.TLSv1_2 == 6
+
+
+def test_browser_type_enum_members_match_curl_cffi():
+    theirs = {n for n in dir(curl.BrowserType) if not n.startswith("_")}
+    ours = {n for n in dir(rc.BrowserType) if not n.startswith("_")}
+    assert theirs - ours == set(), sorted(theirs - ours)
+
+
+def test_no_class_member_is_missing_anywhere():
+    """The whole public surface, class by class, against the installed curl_cffi."""
+    classes = ["Session", "AsyncSession", "WebSocket", "AsyncWebSocket", "Cookies",
+               "Headers", "Response", "RetryStrategy", "ExtraFingerprints",
+               "CurlWsFlag", "WsCloseCode", "WebSocketRetryStrategy", "BrowserType",
+               "CurlMime"]
+    problems = []
+    for name in classes:
+        theirs = getattr(curl, name, None) or __import__("curl_cffi.curl", fromlist=[name]).CurlMime
+        ours = getattr(rc, name, None)
+        if theirs is None:
+            continue
+        missing = {n for n in dir(theirs) if not n.startswith("_")} - {
+            n for n in dir(ours) if not n.startswith("_")}
+        if missing:
+            problems.append(f"{name}: {sorted(missing)}")
+    assert problems == [], problems
+
+
+def test_top_level_names_match_curl_cffi():
+    theirs = {n for n in dir(curl) if not n.startswith("_")}
+    ours = {n for n in dir(rc) if not n.startswith("_")}
+    assert theirs - ours == set(), sorted(theirs - ours)
+
+
+def test_submodules_are_attributes_of_the_package():
+    for name in ("session", "cookies", "headers", "models", "websockets",
+                 "impersonate", "utils", "exceptions"):
+        assert hasattr(rc, name), name
+
+
+def test_websocket_callback_assigned_on_the_socket_is_called(ws_server):
+    seen = []
+    with rc.Session() as session:
+        socket = session.websocket(ws_server)
+        socket.on_message = lambda ws, message: seen.append(message)
+
+        def opener(ws):
+            ws.send("hello")
+
+        socket.run_forever(on_open=opener)
+    assert seen == ["hello"]
+
+
+def test_session_thread_gevent_is_accepted_with_a_warning():
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        with rc.Session(thread="gevent"):
+            pass
+    assert any("gevent" in str(item.message) for item in caught)
+
+
+def test_session_thread_rejects_an_unknown_pool():
+    with pytest.raises(ValueError, match="eventlet"):
+        rc.Session(thread="trio")
+
+
+def test_session_response_class_is_used(server):
+    class Mine(rc.Response):
+        sentinel = "mine"
+
+    with rc.Session(response_class=Mine) as session:
+        response = session.get(f"{server.base}/index.html")
+        assert type(response).__name__ == "Mine"
+        assert response.sentinel == "mine"
+
+
+def test_session_discard_cookies_keeps_the_jar_empty(server):
+    with rc.Session(discard_cookies=True) as session:
+        session.get(f"{server.base}/cookie")
+        assert session.cookies.get_dict() == {}
+
+
+def test_session_default_timeout_is_curl_cffi_30():
+    assert rc.Session().timeout == 30
+    assert rc.Session().max_redirects == 30
+
+
+def test_async_session_pool_keywords():
+    params = inspect.signature(rc.AsyncSession.__init__).parameters
+    for name in ("loop", "async_curl", "max_clients"):
+        assert name in params
+
+
+# -- containers -------------------------------------------------------------
+
+def test_cookies_built_from_a_cookiejar():
+    import http.cookiejar as cj
+
+    jar = cj.CookieJar()
+    jar.set_cookie(cj.Cookie(0, "x", "1", None, False, "example.com", True, False, "/",
+                             True, False, None, True, None, None, {}, False))
+    cookies = rc.Cookies(jar)
+    assert cookies.get_dict(domain="example.com") == {"x": "1"}
+    assert cookies.jar is jar
+
+
+def test_cookies_secure_prefix_rules():
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        cookies = rc.Cookies()
+        cookies.set("__Secure-a", "1")
+        cookies.set("__Host-b", "2", domain="example.com", path="/x")
+    assert cookies.attributes("__Secure-a")["Secure"] is True
+    host = cookies.attributes("__Host-b")
+    assert host["Secure"] is True and host["Domain"] == "" and host["Path"] == "/"
+    assert caught, "the prefix rules warn, as curl_cffi does"
+
+
+def test_cookies_delete_and_clear_by_scope():
+    cookies = rc.Cookies({"a": "1", "b": "2"})
+    cookies.delete("a")
+    assert cookies.get_dict() == {"b": "2"}
+    cookies.clear()
+    assert cookies.get_dict() == {}
+
+
+def test_session_cookie_jar_accumulates_responses(server):
+    with rc.Session() as session:
+        session.get(f"{server.base}/cookie")
+        assert session.cookies.get_dict() == {"sid": "abc123", "theme": "dark"}
+        echo = session.get(f"{server.base}/echo").json()["headers"]
+        assert "sid=abc123" in echo["cookie"]
+
+
+def test_headers_from_a_colon_delimited_list():
+    headers = rc.Headers(["X-A: 1", "X-B: 2"])
+    assert dict(headers.items()) == {"x-a": "1", "x-b": "2"}
+
+
+def test_headers_keep_repeated_names():
+    headers = rc.Headers([("Set-Cookie", "a=1"), ("Set-Cookie", "b=2")])
+    assert headers.get_list("set-cookie") == ["a=1", "b=2"]
+    assert headers.multi_items() == [("set-cookie", "a=1"), ("set-cookie", "b=2")]
+
+
+def test_headers_raw_is_bytes_pairs():
+    headers = rc.Headers({"X-A": "1"})
+    assert headers.raw == [(b"X-A", b"1")]
+
+
+def test_headers_copy_from_headers_and_from_headers_object():
+    headers = rc.Headers({"X-A": "1"}, encoding="utf-8")
+    clone = rc.Headers(headers)
+    assert clone.encoding == "utf-8" and dict(clone.items()) == dict(headers.items())
+
+
+# -- request-level semantics ------------------------------------------------
+
+def test_stream_is_a_context_manager(server):
+    with rc.Session() as session:
+        context = session.stream("GET", f"{server.base}/index.html")
+        assert hasattr(context, "__enter__"), type(context)
+        with context as response:
+            assert response.text == "hello from requests-core"
+
+
+def test_async_stream_is_an_async_context_manager(server):
+    import asyncio
+
+    async def go():
+        async with rc.AsyncSession().stream("GET", f"{server.base}/index.html") as response:
+            return response.text
+
+    assert asyncio.run(go()) == "hello from requests-core"
+
+
+def test_extra_fp_accepts_a_dict():
+    with rc.Session(extra_fp={"tls_grease": True, "http2_no_priority": True}) as session:
+        options = session.options()
+        assert options["grease"] is True and options["http2_no_priority"] is True
+
+
+@pytest.mark.parametrize("spelling", ["v1", "v1.0", "http/1.1", 2])
+def test_http_version_forces_http1(server, spelling):
+    response = rc.get(f"{server.base}/index.html", http_version=spelling)
+    assert response.version_text == "HTTP/1.1"
+
+
+def test_http_version_v3_takes_the_quic_path(server):
+    # `v3only` names the strict QUIC call; the loopback server has no UDP
+    # listener, so the failure is the engine's connection error, not HTTP/1.1.
+    with pytest.raises((rc.ConnectionError, rc.Timeout, rc.RequestException)):
+        rc.get(f"{server.base}/index.html", http_version="v3only", timeout=1)
+
+
+def test_quote_false_leaves_the_url_alone(server):
+    # curl_cffi: `quote=False` keeps the URL as given, no percent-encoding.
+    with rc.Session() as session:
+        from requests_core import Session
+        urls: list[str] = []
+        original = Session._build_and_send
+
+        def spy(self, method, url, **kwargs):
+            urls.append(url)
+            return original(self, method, url, **kwargs)
+
+        Session._build_and_send = spy
+        try:
+            session.get(f"{server.base}/a b", quote=False)
+        finally:
+            Session._build_and_send = original
+    assert urls == [f"{server.base}/a b"], urls
+
+
+def test_quote_names_characters_to_encode(server):
+    assert "/a%20b/" in rc.quote_path_and_params(f"{server.base}/a b/", " ")
+
+
+def test_retry_strategy_rejects_bad_values():
+    for kwargs in ({"count": -1}, {"delay": -1}, {"jitter": -1}, {"backoff": "quadratic"}):
+        with pytest.raises(ValueError):
+            rc.RetryStrategy(**kwargs)
+
+
+def test_retry_strategy_backoff_is_literal_shaped():
+    assert rc.RetryStrategy(count=2, backoff="exponential").backoff == "exponential"
+
+
+# -- Response ---------------------------------------------------------------
+
+def test_response_encoding_is_locked_after_text(server):
+    response = rc.get(f"{server.base}/index.html")
+    assert response.text == "hello from requests-core"
+    with pytest.raises(ValueError, match="after text"):
+        response.encoding = "latin-1"
+
+
+def test_response_encoding_is_settable_before_text(server):
+    response = rc.get(f"{server.base}/index.html")
+    response.encoding = "latin-1"
+    assert response.encoding == "latin-1"
+
+
+def test_response_binary_text_names_the_way_out(server):
+    from tests.server import BINARY
+
+    response = rc.get(f"{server.base}/binary")
+    assert response.content == BINARY
+    with pytest.raises(ValueError, match="binary body"):
+        _ = response.text
+
+
+def test_response_cookies_are_a_cookies_mapping(server):
+    response = rc.get(f"{server.base}/cookie")
+    assert isinstance(response.cookies, rc.Cookies)
+    assert response.cookies.get("sid") == "abc123"
+    assert response.cookies.attributes("sid")["Domain"] == "127.0.0.1"
+
+
+def test_response_content_and_elapsed_are_plain_attributes(server):
+    import datetime
+
+    response = rc.get(f"{server.base}/index.html")
+    assert "content" in vars(response) and "elapsed" in vars(response)
+    assert isinstance(response.elapsed, datetime.timedelta)
+    assert response.request_size >= 0 and response.response_size >= response.download_size
+
+
+def test_response_http_version_is_curl_numbers(server):
+    response = rc.get(f"{server.base}/index.html")
+    assert response.http_version == 2      # CURL_HTTP_VERSION_1_1
+    assert response.version_text == "HTTP/1.1"
+
+
+def _no_charset_server():
+    """A server whose responses carry no charset, so `default_encoding` decides."""
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    import threading
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            body = b"hello from requests-core"
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    return httpd
+
+
+def test_response_default_encoding_callable_may_return_text():
+    httpd = _no_charset_server()
+    try:
+        response = rc.get(f"http://127.0.0.1:{httpd.server_address[1]}/",
+                          default_encoding=lambda raw: raw.decode().upper())
+        assert response.text == "HELLO FROM REQUESTS-CORE"
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+
+
+def test_response_default_encoding_callable_may_return_a_codec():
+    httpd = _no_charset_server()
+    try:
+        response = rc.get(f"http://127.0.0.1:{httpd.server_address[1]}/",
+                          default_encoding=lambda raw: "utf-8")
+        assert response.text == "hello from requests-core"
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+
+
+# -- WebSocket surface ------------------------------------------------------
+
+def test_ws_close_code_is_an_int_enum():
+    from enum import IntEnum
+
+    assert issubclass(rc.WsCloseCode, IntEnum)
+    assert rc.WsCloseCode.UNKNOWN == 1005
+    assert rc.WsCloseCode.INTERNAL_ERROR == 1011
+    assert rc.WsCloseCode.UNAUTHORIZED == 3000
+    assert rc.WsCloseCode.TIMEOUT == 3008
+
+
+def test_curl_ws_flags_match_libcurl_bits():
+    assert rc.CurlWsFlag.TEXT == 1 and rc.CurlWsFlag.BINARY == 2
+    assert rc.CurlWsFlag.CONT == 4 and rc.CurlWsFlag.CLOSE == 8
+    assert rc.CurlWsFlag.PING == 16 and rc.CurlWsFlag.OFFSET == 32
+
+
+def test_websocket_retry_strategy_fields():
+    strategy = rc.WebSocketRetryStrategy()
+    assert (strategy.retry, strategy.delay, strategy.count) == (False, 0.3, 3)
+    assert strategy.codes
+
+
+def test_websocket_constructor_first_parameter_is_curl():
+    params = inspect.signature(rc.WebSocket.__init__).parameters
+    assert list(params)[:2] == ["self", "curl"]
+    theirs = inspect.signature(curl.WebSocket.__init__).parameters
+    assert set(params) == set(theirs)
+
+
+def test_websocket_recv_returns_a_payload_and_flags_tuple(ws_server):
+    with rc.Session() as session:
+        with session.websocket(ws_server) as socket:
+            socket.send_text("hello")
+            payload, flags = socket.recv()
+            assert payload == b"hello" and flags & rc.CurlWsFlag.TEXT
+            socket.close()
+
+
+def test_websocket_frames_keep_the_original_dict_view(ws_server):
+    with rc.Session() as session:
+        with session.websocket(ws_server) as socket:
+            socket.send_text("hello")
+            assert socket.frames()["kind"] == "text"
+
+
+@pytest.fixture(scope="module")
+def ws_server():
+    import threading
+    from http.server import ThreadingHTTPServer
+
+    from tests.test_stream_websocket import _WebSocketHandler
+
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), _WebSocketHandler)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    yield f"ws://127.0.0.1:{httpd.server_address[1]}/echo"
+    httpd.shutdown()
+    httpd.server_close()

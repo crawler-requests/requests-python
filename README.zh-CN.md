@@ -13,7 +13,7 @@ import requests_core as requests
 
 r = requests.get("https://tls.peet.ws/api/all", profile="chrome150")
 echo = r.json()
-print(r.status_code, r.http_version)      # 200 HTTP/2.0
+print(r.status_code, r.version_text)   # 200 HTTP/2.0
 print(echo["tls"]["ja4"])                 # t13d1516h2_8daaf6152771_d8a2da3f94cd
 ```
 
@@ -56,10 +56,11 @@ requests_core.get / post / put / patch / delete / head / options(url, **kw)
 会话——复用连接和 Cookie，并持有会话级默认值：
 
 ```python
-Session(profile=..., timeout=..., verify=..., proxy=..., proxy_auth=...,
+Session(profile=..., timeout=30, verify=..., proxy=..., proxy_auth=...,
         headers=..., http1=..., follow_safe=..., base_url=..., retry=...,
         raise_for_status=..., cookies=..., max_filesize=..., interface=...,
-        cert=...)
+        cert=..., debug=..., discard_cookies=..., response_class=...,
+        thread=..., curl_options=..., curl_infos=...)
 ```
 
 `ja3="771,4865-...,..."` 用 JA3 字符串（其中的 cipher、曲线与扩展顺序覆盖在
@@ -104,10 +105,21 @@ curl 的 `CURLOPT_SSLCERT`/`CURLOPT_SSLKEY`。
   `elapsed_ms`、`elapsed`、`download_size`、`primary_ip`、`primary_port`。
 - `Session.cookie_jar()` 返回引擎的 cookie jar，每个 cookie 带属性（name、value、
   domain、path、secure、http_only、expires）；`Session.options()` 返回句柄的构建设置。
-- `Response` 暴露 `status_code`、`http_version`、`url`、`headers`（大小写不敏感）、
+- `Response` 暴露 `status_code`、`http_version`（curl 的版本号，可读形式在
+  `version_text`）、`url`、`headers`（大小写不敏感、重复名字保留、`raw` 为字节）、
   `text`、`content`、`json()`、`iter_content()`、`iter_lines()`、
-  `raise_for_status()`、`ok`、`cookies`、`redirects`。非 UTF-8 响应体通过
-  `content` 作为字节返回；此时 `text` 会抛错。
+  `raise_for_status()`、`ok`、`cookies`（`Cookies`）、`redirects`、`history`。
+  非 UTF-8 响应体通过 `content` 作为字节返回；设编码之前 `text` 会抛错。
+- `Cookies` 与 `Headers` 就是 curl_cffi 的容器：`Cookies` 基于 `CookieJar`
+  （域名/路径作用域、`get_dict(domain=)`、`__Secure-`/`__Host-` 前缀规则、
+  `get` 歧义时抛 `CookieConflict`）；`Headers` 保留重复名字
+  （`multi_items()`、`get_list()`、`raw` 为 `[(bytes, bytes)]`）。
+- `CurlOpt`、`CurlInfo`、`CurlECode`、`CurlHttpVersion`、`CurlSslVersion`、
+  `CurlFollow`、`CurlMOpt` 以 libcurl 的数值导出。
+- `session.stream(method, url, ...)` 是上下文管理器（`with ... as r:`），与
+  curl_cffi 同形；`AsyncSession.stream` 是它的异步版。
+- `session.websocket(url)` 返回的 `WebSocket`，`recv()` 返回 curl_cffi 的
+  `(payload, flags)`；原始帧字典仍可通过 `socket.frames()` 取到。
 
 表单编码、multipart、Basic auth 和 Cookie 都在 Python 侧组装
 （`requests_core/_encode.py`），做法与 curl_cffi 一致，所以不需要更宽的 ABI。

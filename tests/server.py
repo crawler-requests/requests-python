@@ -50,6 +50,9 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/multi-line":
             # Two lines exercise Response.iter_lines.
             self._send(200, b"first\nsecond\n", content_type="text/plain")
+        elif path == "/no-charset":
+            # No charset in Content-Type, so `default_encoding` decides.
+            self._send(200, b"hello from requests-core", content_type="text/plain")
         elif path == "/charset":
             self._send(200, b'{"ok": true}', content_type="application/json; charset=utf-8")
         else:

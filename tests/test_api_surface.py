@@ -234,7 +234,7 @@ def test_binary_body_with_headers_is_accepted(server):
 def test_response_fields(server):
     r = rc.get(f"{server.base}/echo")
     assert r.status_code == 200
-    assert r.http_version in ("HTTP/1.1", "HTTP/2.0")
+    assert r.version_text in ("HTTP/1.1", "HTTP/2.0")
     assert r.reason == "OK"
     assert r.url.endswith("/echo")
     assert r.raw == b""
@@ -302,7 +302,7 @@ def test_204_has_empty_body(server):
 
 def test_response_cookies_present(server):
     r = rc.get(f"{server.base}/cookie")
-    assert {c["Name"] for c in r.cookies} == {"sid", "theme"}
+    assert set(r.cookies.keys()) == {"sid", "theme"}
 
 
 # ---------------------------------------------------------------------------
@@ -445,7 +445,9 @@ def test_discard_cookies_sends_no_cookie_header(server):
 
 
 def test_default_encoding_callable(server):
-    r = rc.get(f"{server.base}/index.html", default_encoding=lambda raw: raw.decode().upper())
+    # curl_cffi consults `default_encoding` only when the header names no
+    # charset, so the endpoint has to send a bare `text/plain`.
+    r = rc.get(f"{server.base}/no-charset", default_encoding=lambda raw: raw.decode().upper())
     assert r.text == "HELLO FROM REQUESTS-CORE"
 
 

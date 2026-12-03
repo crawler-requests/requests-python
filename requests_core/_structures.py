@@ -1,79 +1,195 @@
-"""Case-insensitive header mapping used by responses and requests."""
+"""Case-insensitive header mapping used by responses and requests.
+
+The storage is the one httpx/curl_cffi use: a flat list of
+``(raw key, lowercased key, value)`` triples, so repeated names survive
+(``multi_items()`` and ``get_list()`` see every one), the last write's case is
+kept, and lookups ignore case.
+
+``raw`` returns the pairs as bytes, exactly like curl_cffi's ``Headers.raw``,
+since header bytes are what hit the wire.
+"""
 from __future__ import annotations
 
-from collections import OrderedDict
-from typing import Any, Iterator, Mapping, MutableMapping
+from collections.abc import ItemsView, Iterator, KeysView, Mapping, MutableMapping, ValuesView
+from typing import Any, Optional
+
+_SENSITIVE = {"authorization", "proxy-authorization"}
+
+
+def _to_str(value: Any, encoding: str = "utf-8") -> str:
+    return value if isinstance(value, str) else value.decode(encoding)
+
+
+def _normalize_key(value: Any, lower: bool, encoding: Optional[str] = None) -> bytes:
+    raw = value if isinstance(value, bytes) else str(value).encode(encoding or "ascii")
+    return raw.lower() if lower else raw
+
+
+def _normalize_value(value: Any, encoding: Optional[str] = None) -> Optional[bytes]:
+    if value is None:
+        return None
+    if isinstance(value, bytes):
+        return value
+    if isinstance(value, int):
+        return str(value).encode()
+    return str(value).encode(encoding or "latin-1")
 
 
 class CaseInsensitiveDict(MutableMapping):
-    """A case-insensitive ``dict``-like object (origin: psf/requests).
+    """A case-insensitive, multi-valued header mapping (curl_cffi's ``Headers``).
 
-    Keys remember the case of the last write; lookups ignore case.
+    Keys remember the case of the last write; lookups ignore case. Repeated
+    names are kept as separate entries, which is why ``raw`` is a list and not
+    a dict.
     """
 
-    def __init__(self, headers: Mapping | None = None, encoding: str | None = None, **kwargs: Any) -> None:
-        self._store: OrderedDict[str, tuple[str, Any]] = OrderedDict()
-        self.update(headers or {}, **kwargs)
+    def __init__(self, headers: Any = None, encoding: Optional[str] = None) -> None:
+        self._list: list[tuple[bytes, bytes, Optional[bytes]]] = []
+        self._encoding = encoding
+        if isinstance(headers, CaseInsensitiveDict):
+            # Read through the *method*, not the attribute: `encoding` is a
+            # property on this class and a slot on curl_cffi's.
+            self._list = list(headers._list)
+            self._encoding = encoding or type(headers).encoding.fget(headers)
+            return
+        elif not headers:
+            return
+        elif isinstance(headers, Mapping):
+            pairs: Any = headers.items()
+        elif isinstance(headers, (list, tuple)):
+            if not headers:
+                return
+            first = headers[0]
+            if isinstance(first, (str, bytes)):
+                sep = b":" if isinstance(first, bytes) else ":"
+                pairs = [line.split(sep, maxsplit=1) for line in headers]  # type: ignore[union-attr]
+                pairs = [(key, value.strip() if isinstance(value, bytes) else value.strip())
+                         for key, value in pairs]
+            else:
+                pairs = headers
+        else:
+            pairs = headers
+        for raw_key, raw_value in pairs:
+            self._list.append((_normalize_key(raw_key, lower=False, encoding=encoding),
+                               _normalize_key(raw_key, lower=True, encoding=encoding),
+                               _normalize_value(raw_value, encoding)))
 
-    def update(self, headers: Any = None, **kwargs: Any) -> None:  # type: ignore[override]
-        """Merge ``headers`` (a mapping or pairs) into this store."""
-        if headers is not None:
-            pairs = headers.items() if hasattr(headers, "items") else headers
-            for name, value in pairs:
-                self[name] = value
-        for name, value in kwargs.items():
-            self[name] = value
-
-    def __setitem__(self, key: str, value: Any) -> None:
-        self._store[key.lower()] = (key, value)
-
-    def __getitem__(self, key: str) -> Any:
-        return self._store[key.lower()][1]
-
-    def __delitem__(self, key: str) -> None:
-        del self._store[key.lower()]
-
-    def __iter__(self) -> Iterator[str]:
-        return (cased for cased, _ in self._store.values())
-
-    def __len__(self) -> int:
-        return len(self._store)
-
-    # -- curl_cffi's Headers names -----------------------------------------
-    @property
-    def raw(self) -> Any:
-        """The headers as curl_cffi's ``Headers.raw``: bytes objects."""
-        return self
-
-    def multi_items(self) -> Iterator[tuple[str, Any]]:
-        """Every (name, value) pair; this store keeps one value per name."""
-        return iter(self._store.values())
-
-    def get_list(self, key: str, split_commas: bool = False) -> list[tuple[str, Any]]:
-        """The pairs for one name, as a list."""
-        entry = self._store.get(key.lower())
-        if entry is None:
-            return []
-        if split_commas and isinstance(entry[1], str):
-            return [(entry[0], part.strip()) for part in entry[1].split(",")]
-        return [entry]
-
+    # -- encoding -----------------------------------------------------------
     @property
     def encoding(self) -> str:
-        return "utf-8"
+        """Header encoding: ascii, falling back to utf-8, then iso-8859-1."""
+        if self._encoding is None:
+            for candidate in ("ascii", "utf-8"):
+                for key, value in self.raw:
+                    try:
+                        key.decode(candidate)
+                        if value is not None:
+                            value.decode(candidate)
+                    except UnicodeDecodeError:
+                        break
+                else:
+                    self._encoding = candidate
+                    break
+            else:
+                self._encoding = "iso-8859-1"
+        return self._encoding
 
-    def lower_items(self) -> Iterator[tuple[str, Any]]:
-        return ((lower, value) for lower, (_, value) in self._store.items())
+    @encoding.setter
+    def encoding(self, value: str) -> None:
+        self._encoding = value
+
+    @property
+    def raw(self) -> list[tuple[bytes, Optional[bytes]]]:
+        """The header pairs as bytes (curl_cffi's ``Headers.raw``)."""
+        return [(key, value) for key, _, value in self._list]
+
+    # -- views --------------------------------------------------------------
+    def keys(self) -> KeysView:  # type: ignore[override]
+        return {key.decode(self.encoding): None for _, key, _ in self._list}.keys()
+
+    def values(self) -> ValuesView:  # type: ignore[override]
+        combined = self._combined()
+        return combined.values()
+
+    def items(self) -> ItemsView:  # type: ignore[override]
+        return self._combined().items()
+
+    def _combined(self) -> dict[str, Any]:
+        out: dict[str, Any] = {}
+        for _, key, value in self._list:
+            name = key.decode(self.encoding)
+            text = value.decode(self.encoding) if value is not None else "None"
+            out[name] = f"{out[name]}, {text}" if name in out else text
+        return out
+
+    def multi_items(self) -> list[tuple[str, Optional[str]]]:
+        """Every (name, value) pair, repeated names included."""
+        return [(key.decode(self.encoding),
+                 value.decode(self.encoding) if value is not None else None)
+                for _, key, value in self._list]
+
+    def get_list(self, key: str, split_commas: bool = False) -> list[str]:
+        """Every value for one name."""
+        wanted = key.lower().encode()
+        values = []
+        for _, lower_key, value in self._list:
+            if lower_key == wanted:
+                text = value.decode(self.encoding) if value is not None else "None"
+                values.extend(part.strip() for part in text.split(",")) if split_commas else values.append(text)
+        return values
+
+    def lower_items(self) -> Iterator[tuple[str, Optional[str]]]:
+        return ((key.decode(self.encoding),
+                 value.decode(self.encoding) if value is not None else None)
+                for _, key, value in self._list)
+
+    # -- MutableMapping -----------------------------------------------------
+    def __getitem__(self, key: str) -> Optional[str]:
+        wanted = key.lower().encode()
+        for _, lower_key, value in reversed(self._list):
+            if lower_key == wanted:
+                return value.decode(self.encoding) if value is not None else None
+        raise KeyError(key)
+
+    def get(self, key: str, default: Any = None) -> Any:  # type: ignore[override]
+        try:
+            return self[key]
+        except KeyError:
+            return default
+
+    def __setitem__(self, key: str, value: Any) -> None:
+        wanted = key.lower().encode()
+        encoded = _normalize_value(value, self._encoding)
+        for index, (_, lower_key, _) in enumerate(self._list):
+            if lower_key == wanted:
+                self._list[index] = (_normalize_key(key, False, self._encoding), lower_key, encoded)
+                return
+        self._list.append((_normalize_key(key, False, self._encoding), wanted, encoded))
+
+    def __delitem__(self, key: str) -> None:
+        wanted = key.lower().encode()
+        before = len(self._list)
+        self._list = [entry for entry in self._list if entry[1] != wanted]
+        if len(self._list) == before:
+            raise KeyError(key)
+
+    def __len__(self) -> int:
+        return len({lower for _, lower, _ in self._list})
+
+    def __iter__(self) -> Iterator[str]:
+        seen: set[bytes] = set()
+        for raw_key, lower_key, _ in self._list:
+            if lower_key not in seen:
+                seen.add(lower_key)
+                yield raw_key.decode(self.encoding)
 
     def __eq__(self, other: Any) -> bool:
         if isinstance(other, Mapping):
-            other = CaseInsensitiveDict(other)
-        else:
-            return NotImplemented
-        return dict(self.lower_items()) == dict(other.lower_items())
+            return dict(self.items()) == dict(CaseInsensitiveDict(other).items())
+        return NotImplemented
 
     def copy(self) -> "CaseInsensitiveDict":
-        return CaseInsensitiveDict(self._store.values())
+        return CaseInsensitiveDict(self)
 
     def __repr__(self) -> str:
         return str(dict(self.items()))

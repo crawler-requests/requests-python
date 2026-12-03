@@ -156,26 +156,26 @@ def test_websocket_echoes_a_text_frame(ws_server):
     with rc.Session() as session:
         with session.websocket(ws_server) as socket:
             socket.send_text("hello")
-            reply = socket.recv()
-            assert reply["kind"] == "text"
-            assert reply["body"] == "hello"
-            assert socket.recv()["kind"] == "close"
+            payload, flags = socket.recv()
+            assert flags & rc.CurlWsFlag.TEXT
+            assert payload == b"hello"
+            assert socket.recv()[1] & rc.CurlWsFlag.CLOSE
 
 
 def test_websocket_echoes_a_binary_frame(ws_server):
     with rc.Session() as session:
         with session.websocket(ws_server) as socket:
             socket.send_bytes(b"\x00\x01\xff")
-            reply = socket.recv()
-            assert reply["kind"] == "binary"
-            assert bytes.fromhex(reply["body"]) == b"\x00\x01\xff"
+            payload, flags = socket.recv()
+            assert flags & rc.CurlWsFlag.BINARY
+            assert payload == b"\x00\x01\xff"
 
 
 def test_websocket_send_dispatch_on_type(ws_server):
     with rc.Session() as session:
         with session.websocket(ws_server) as socket:
             socket.send("as text")
-            assert socket.recv()["kind"] == "text"
+            assert socket.recv()[1] & rc.CurlWsFlag.TEXT
 
 
 def test_websocket_open_to_an_unreachable_host_raises():

@@ -1,100 +1,280 @@
 """``Cookies``: curl_cffi's cookie container.
 
-curl_cffi's ``Cookies`` is a dict-like of name -> value, with cookie-level
-attributes kept alongside. Callers pass one to ``cookies=`` and read one back
-from a response, so this is both a mapping and an attribute holder.
+curl_cffi's ``Cookies`` is a ``http.cookiejar.CookieJar`` under the hood, so
+domain and path scoping, expiry and the ``__Secure-``/``__Host-`` prefix rules
+behave exactly as a browser's jar would. It is also a mutable mapping of
+name -> value, which is what most callers use it as.
+
+The same class is what ``session.cookies`` returns and what a response's
+``cookies`` attribute holds, so ``session.cookies.set(...)`` and
+``for name in resp.cookies`` work the way curl_cffi's do.
 """
 from __future__ import annotations
 
-from typing import Any, Iterator
+import re
+import time
+import warnings
+from dataclasses import dataclass
+from http.cookiejar import Cookie, CookieJar
+from typing import Any, Iterator, MutableMapping
+
+from ._exceptions import CookieConflict
+
+_CUT_PORT = re.compile(r":\d+$", re.ASCII)
+_IPV4 = re.compile(r"\.\d+$", re.ASCII)
+
+__all__ = ["Cookies", "CurlMorsel", "CookieTypes"]
 
 
-class Cookies(dict):
-    """A dict of cookie name -> value that also keeps each cookie's attributes.
+@dataclass
+class CurlMorsel:
+    """The tab-separated cookie record curl reports (netscape format)."""
 
-    Attributes default to what the engine reports for a plain request cookie:
-    ``Domain=""``, ``Path="/"``, ``Secure=False``, ``HttpOnly=False``,
-    ``Expires=None``.
-    """
+    name: str
+    value: str
+    hostname: str = ""
+    subdomains: bool = False
+    path: str = "/"
+    secure: bool = False
+    expires: int = 0
+    http_only: bool = False
+
+    @classmethod
+    def from_cookiejar_cookie(cls, cookie: Cookie) -> "CurlMorsel":
+        return cls(name=cookie.name, value=cookie.value or "", hostname=cookie.domain,
+                   subdomains=cookie.domain_specified, path=cookie.path,
+                   secure=cookie.secure, expires=int(cookie.expires or 0), http_only=False)
+
+    def to_cookiejar_cookie(self) -> Cookie:
+        return Cookie(
+            version=0, name=self.name, value=self.value, port=None, port_specified=False,
+            domain=self.hostname, domain_specified=self.subdomains,
+            domain_initial_dot=self.hostname.startswith("."), path=self.path,
+            path_specified=bool(self.path), secure=self.secure,
+            expires=None if self.expires == 0 else self.expires, discard=self.expires == 0,
+            comment=None, comment_url=None, rest={"HttpOnly": f"{self.http_only}"},
+            rfc2109=False,
+        )
+
+
+def _ascii_scrub(value: str) -> str:
+    """curl_cffi warns when a cookie value is not ASCII and strips control bytes."""
+    return "".join(ch for ch in value if ch == " " or 0x20 < ord(ch) < 0x7F)
+
+
+class Cookies(MutableMapping[str, str]):
+    """A mutable name -> value mapping backed by a :class:`CookieJar`."""
 
     def __init__(self, cookies: Any = None) -> None:
-        """``cookies`` may be a dict, a list of (name, value) pairs, another
-        :class:`Cookies`, or a ``http.cookiejar.CookieJar``."""
-        super().__init__()
-        self._attrs: dict[str, dict[str, Any]] = {}
-        if cookies is not None:
-            self.update(cookies)
-
-    # -- mapping mutation, keeping attributes in step ----------------------
-    def set(self, name: str, value: str, domain: str = "", path: str = "/", secure: bool = False,
-            http_only: bool = False, expires: Any = None) -> None:
-        dict.__setitem__(self, name, value)
-        self._attrs[name] = {"Domain": domain, "Path": path, "Secure": secure,
-                             "HttpOnly": http_only, "Expires": expires}
-
-    def attributes(self, name: str) -> dict[str, Any]:
-        return self._attrs.get(name, {})
-
-    def update(self, cookies: Any = None, **kwargs: str) -> None:  # type: ignore[override]
-        if cookies is None:
-            pairs: list[Any] = []
+        if cookies is None or isinstance(cookies, dict):
+            self.jar = CookieJar()
+            if isinstance(cookies, dict):
+                for key, value in cookies.items():
+                    self.set(key, value)
         elif isinstance(cookies, Cookies):
-            pairs = list(cookies.raw_items())
+            self.jar = CookieJar()
+            for cookie in cookies.jar:
+                self.jar.set_cookie(cookie)
+        elif isinstance(cookies, CookieJar):
+            self.jar = cookies
+        elif hasattr(cookies, "jar") and isinstance(getattr(cookies, "jar"), CookieJar):
+            # A curl_cffi.Cookies from the other package.
+            self.jar = CookieJar()
+            for cookie in cookies.jar:
+                self.jar.set_cookie(cookie)
         elif hasattr(cookies, "items"):
-            pairs = list(cookies.items())
+            self.jar = CookieJar()
+            for key, value in cookies.items():
+                self.set(key, value)
         else:
-            pairs = list(cookies)
-        for item in pairs:
-            if isinstance(item, dict):
-                self.set(item.get("Name", item.get("name", "")), item.get("Value", item.get("value", "")),
-                         domain=item.get("Domain", ""), path=item.get("Path", "/"),
-                         secure=bool(item.get("Secure", False)), http_only=bool(item.get("HttpOnly", False)),
-                         expires=item.get("Expires"))
-            else:
+            self.jar = CookieJar()
+            for item in cookies:
+                if isinstance(item, Cookie):
+                    self.jar.set_cookie(item)
+                    continue
                 name, value = item
                 self.set(str(name), str(value))
+
+    # -- curl_cffi's API ----------------------------------------------------
+    def set(self, name: str, value: str, domain: str = "", path: str = "/",
+            secure: bool = False, expires: Any = None, http_only: bool = False) -> None:
+        """Set a cookie, applying the prefix rules browsers enforce.
+
+        ``__Secure-`` forces ``secure``; ``__Host-`` forces ``secure`` with an
+        empty domain and ``path="/"``.
+        """
+        if name.startswith("__Secure-") and secure is False:
+            warnings.warn("`secure` changed to True for `__Secure-` prefixed cookies",
+                          stacklevel=2)
+            secure = True
+        elif name.startswith("__Host-") and (secure is False or domain or path != "/"):
+            warnings.warn("`host` changed to True, `domain` removed, `path` changed to `/` "
+                          "for `__Host-` prefixed cookies", stacklevel=2)
+            secure = True
+            domain = ""
+            path = "/"
+        value = "" if value is None else str(value)
+        if not value.isascii():
+            warnings.warn("cookie value should be ascii, some characters are stripped",
+                          stacklevel=2)
+        value = _ascii_scrub(value)
+        self.jar.set_cookie(Cookie(
+            version=0, name=name, value=value, port=None, port_specified=False,
+            domain=domain, domain_specified=bool(domain),
+            domain_initial_dot=domain.startswith("."), path=path, path_specified=bool(path),
+            secure=secure, expires=expires, discard=expires is None, comment=None,
+            comment_url=None, rest={"HttpOnly": http_only}, rfc2109=False,
+        ))
+
+    def get(self, name: str, default: Any = None, domain: Any = None,
+            path: Any = None) -> Any:
+        """A cookie by name; two domains carrying different values is a conflict."""
+        value = None
+        matched_domain = ""
+        for cookie in self.jar:
+            if (cookie.name == name
+                    and (domain is None or cookie.domain == domain)
+                    and (path is None or cookie.path == path)):
+                if (value is not None and value != cookie.value
+                        and not matched_domain.endswith(cookie.domain or "")
+                        and not str(cookie.domain or "").endswith(matched_domain)):
+                    raise CookieConflict(
+                        f"Multiple cookies exist with name={name} on {matched_domain} "
+                        f"and {cookie.domain}, add domain parameter to suppress this error.")
+                value = cookie.value
+                matched_domain = cookie.domain or ""
+        return default if value is None else value
+
+    def get_dict(self, domain: Any = None, path: Any = None) -> dict[str, str]:
+        """Name -> value, optionally scoped to a domain/path."""
+        return {cookie.name: cookie.value
+                for cookie in self.jar
+                if (domain is None or cookie.domain == domain)
+                and (path is None or cookie.path == path)}
+
+    def delete(self, name: str, domain: Any = None, path: Any = None) -> None:
+        if domain is not None and path is not None:
+            self.jar.clear(domain, path, name)
+            return
+        for cookie in [c for c in self.jar
+                       if c.name == name
+                       and (domain is None or c.domain == domain)
+                       and (path is None or c.path == path)]:
+            self.jar.clear(cookie.domain, cookie.path, cookie.name)
+
+    def clear(self, domain: Any = None, path: Any = None) -> None:
+        args: list[Any] = []
+        if domain is not None:
+            args.append(domain)
+            if path is not None:
+                args.append(path)
+        self.jar.clear(*args)
+
+    def update(self, cookies: Any = None, **kwargs: str) -> None:  # type: ignore[override]
+        other = Cookies(cookies)
+        for cookie in other.jar:
+            self.jar.set_cookie(cookie)
         for name, value in kwargs.items():
             self.set(name, value)
 
-    def raw_items(self) -> Iterator[tuple[str, Any]]:
-        return iter(dict.items(self))
+    def get_cookies_for_curl(self, request: Any = None) -> list["CurlMorsel"]:
+        """Every cookie as a morsel; a hostname is filled in when the jar has none."""
+        morsels: list[CurlMorsel] = []
+        for cookie in self.jar:
+            morsel = CurlMorsel.from_cookiejar_cookie(cookie)
+            if not morsel.hostname and request is not None:
+                morsel.hostname = self._effective_host(request)
+            morsels.append(morsel)
+        self.jar.clear_expired_cookies()
+        return morsels
+
+    def update_cookies_from_curl(self, morsels: Any) -> None:
+        for morsel in morsels:
+            cookie = morsel if isinstance(morsel, Cookie) else (
+                morsel.to_cookiejar_cookie() if isinstance(morsel, CurlMorsel)
+                else (dict(morsel) if isinstance(morsel, dict) else morsel))
+            if isinstance(cookie, (dict,)):
+                self.set(str(cookie.get("Name", cookie.get("name", ""))),
+                         str(cookie.get("Value", cookie.get("value", ""))),
+                         domain=str(cookie.get("Domain", "") or ""),
+                         path=str(cookie.get("Path", "/") or "/"),
+                         secure=bool(cookie.get("Secure", False)))
+                continue
+            self.jar.set_cookie(cookie)
+        self.jar.clear_expired_cookies()
+
+    # -- helpers ------------------------------------------------------------
+    @staticmethod
+    def _effective_host(request: Any) -> str:
+        from urllib.parse import urlparse
+
+        host = urlparse(getattr(request, "url", "") or "").netloc
+        if not host:
+            host = (getattr(request, "headers", {}) or {}).get("Host", "")
+        host = _CUT_PORT.sub("", host, 1).lower()
+        if "." not in host and not _IPV4.search(host):
+            host += ".local"
+        return host
 
     def to_dict(self) -> dict[str, str]:
-        return dict(dict.items(self))
+        return self.get_dict()
+
+    def raw_items(self) -> Iterator[tuple[str, Any]]:
+        return ((cookie.name, cookie.value) for cookie in self.jar)
+
+    def attributes(self, name: str) -> dict[str, Any]:
+        """The attributes of one cookie (the first one carrying that name)."""
+        for cookie in self.jar:
+            if cookie.name == name:
+                return {"Name": cookie.name, "Value": cookie.value, "Domain": cookie.domain,
+                        "Path": cookie.path, "Secure": cookie.secure,
+                        "HttpOnly": (cookie._rest or {}).get("HttpOnly"),
+                        "Expires": cookie.expires}
+        return {}
 
     def copy(self) -> "Cookies":
         clone = Cookies()
-        clone.update(self)
+        for cookie in self.jar:
+            clone.jar.set_cookie(cookie)
         return clone
 
-    def get_dict(self, domain: str | None = None, path: str | None = None) -> dict[str, str]:
-        """curl_cffi's ``get_dict``: name -> value, optionally scoped."""
-        if domain is None and path is None:
-            return self.to_dict()
-        out = {}
-        for cookie in self.values():
-            attrs = {}
-            out[cookie] = cookie
-        return out
+    # -- MutableMapping ------------------------------------------------------
+    def __setitem__(self, name: str, value: str) -> None:
+        self.set(name, value)
 
-    def get_cookies_for_curl(self, request: Any = None) -> dict[str, str]:
-        """The cookies that apply to ``request``; our cookies are domain-less."""
-        return self.to_dict()
+    def __getitem__(self, name: str) -> str:
+        value = self.get(name)
+        if value is None:
+            raise KeyError(name)
+        return value
 
-    def update_cookies_from_curl(self, morsels: Any) -> None:
-        """Merge the cookie jar a completed request produced."""
-        self.update(morsels)
+    def __delitem__(self, name: str) -> None:
+        self.delete(name)
 
-    def delete(self, name: str, domain: str | None = None, path: str | None = None) -> None:
-        """Remove one cookie (curl_cffi's ``delete``)."""
-        dict.pop(self, name, None)
-        self._attrs.pop(name, None)
+    def __len__(self) -> int:
+        return len(self.jar)
+
+    def __iter__(self) -> Iterator[str]:
+        return (cookie.name for cookie in self.jar)
+
+    def __bool__(self) -> bool:
+        for _ in self.jar:
+            return True
+        return False
 
     def __getattr__(self, name: str) -> Any:
         # `cookies.<name>` reads a cookie value, as curl_cffi's Cookies does.
-        if name in ("_attrs",):
+        if name in ("jar", "_attrs"):
             raise AttributeError(name)
         try:
             return self[name]
         except KeyError as exc:
             raise AttributeError(name) from exc
+
+    def __repr__(self) -> str:
+        inner = ", ".join(f"<Cookie {c.name}={c.value} for {c.domain} />" for c in self.jar)
+        return f"<Cookies[{inner}]>"
+
+
+CookieTypes = Any
+"""``cookies=`` accepts a ``Cookies``, a ``CookieJar``, a dict or (name, value) pairs."""

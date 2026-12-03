@@ -1,7 +1,16 @@
-"""WebSocket error and close-code names, matching curl_cffi's module."""
+"""WebSocket error, close-code and frame-flag names, matching curl_cffi's module.
+
+``WebSocket`` itself lives in the package (it drives the native handle); this
+module holds what curl_cffi's ``requests.websockets`` module exports: the two
+exception names, ``WsCloseCode``, ``CurlWsFlag`` and ``WebSocketRetryStrategy``.
+"""
 from __future__ import annotations
 
-from ._exceptions import RequestException
+from dataclasses import dataclass, field
+from enum import IntEnum
+from typing import Any
+
+from ._exceptions import RequestException, Timeout
 
 
 class WebSocketError(RequestException):
@@ -12,100 +21,114 @@ class WebSocketClosed(WebSocketError):
     """The socket was closed while a call expected it open."""
 
 
-class WebSocketTimeout(WebSocketError):
+class WebSocketTimeout(WebSocketError, Timeout):
     """A receive waited longer than the timeout."""
 
 
-class WsCloseCode:
+class WsCloseCode(IntEnum):
     """RFC 6455 close codes (curl_cffi's ``WsCloseCode``)."""
 
     OK = 1000
     GOING_AWAY = 1001
     PROTOCOL_ERROR = 1002
     UNSUPPORTED_DATA = 1003
+    UNKNOWN = 1005
     ABNORMAL_CLOSURE = 1006
-    INVALID_PAYLOAD = 1007
+    INVALID_DATA = 1007
     POLICY_VIOLATION = 1008
     MESSAGE_TOO_BIG = 1009
     MANDATORY_EXTENSION = 1010
-    INTERNAL_SERVER_ERROR = 1011
+    INTERNAL_ERROR = 1011
     SERVICE_RESTART = 1012
     TRY_AGAIN_LATER = 1013
     BAD_GATEWAY = 1014
     TLS_HANDSHAKE = 1015
+    UNAUTHORIZED = 3000
+    FORBIDDEN = 3003
+    TIMEOUT = 3008
+
+    # The old spellings this package used before switching to curl_cffi's
+    # names; kept as aliases so an existing caller still resolves.
+    INVALID_PAYLOAD = 1007
+    INTERNAL_SERVER_ERROR = 1011
 
 
-class CurlWsFlag:
-    """curl's CURLWS_* frame flags."""
+class CurlWsFlag(IntEnum):
+    """curl's CURLWS_* frame flags (the same bit positions libcurl uses)."""
 
-    TEXT = 0x01
-    BINARY = 0x02
-    PONG = 0x04
+    TEXT = 1 << 0
+    BINARY = 1 << 1
+    CONT = 1 << 2
+    CLOSE = 1 << 3
+    PING = 1 << 4
+    OFFSET = 1 << 5
+    PONG = 1 << 4  # a pong is a ping flag in libcurl's frame API
 
 
+@dataclass
 class WebSocketRetryStrategy:
-    """Retry knobs for a dropped connection (mirrors curl_cffi's dataclass)."""
+    """curl_cffi's receive-retry policy.
 
-    def __init__(self, max_retries: int = 0, delay: float = 0, backoff: float = 0,
-                 jitter: float = 0) -> None:
-        self.max_retries = max_retries
-        self.delay = delay
-        self.backoff = backoff
-        self.jitter = jitter
+    ``retry`` enables it, ``delay`` is the base of the exponential backoff with
+    ±10% jitter, ``count`` caps the attempts, and ``codes`` names the curl
+    error codes worth retrying (``RECV_ERROR`` by default).
+    """
+
+    retry: bool = False
+    delay: float = 0.3
+    count: int = 3
+    codes: set[Any] = field(default_factory=lambda: {8})  # CurlECode.RECV_ERROR
 
 
 class AsyncWebSocket:
     """curl_cffi's callback-free async socket wrapper.
 
-    The engine has no async socket, so ``recv`` runs on a thread; the surface
-    matches what curl_cffi's ``AsyncWebSocket`` exposes for the common calls.
+    The engine has no async socket, so every call runs on a worker thread; the
+    surface matches what curl_cffi's ``AsyncWebSocket`` exposes for the common
+    calls.
     """
 
     def __init__(self, socket: object) -> None:
         self._socket = socket
 
-    async def recv(self, timeout: Any = None) -> str | bytes:
+    async def _off(self, fn, *args) -> Any:
         import asyncio
+
         loop = asyncio.get_running_loop()
-        return await loop.run_in_executor(None, self._socket.recv_str)
+        return await loop.run_in_executor(None, fn, *args)
+
+    async def recv(self, timeout: Any = None) -> Any:
+        return await self._off(self._socket.recv)
+
+    async def recv_fragment(self, timeout: Any = None) -> Any:
+        return await self._off(self._socket.recv_fragment)
 
     async def recv_json(self, loads: Any = None, timeout: Any = None) -> object:
-        import asyncio
-        loop = asyncio.get_running_loop()
-        return await loop.run_in_executor(None, self._socket.recv_json)
+        return await self._off(self._socket.recv_json, loads)
+
+    async def recv_str(self, timeout: Any = None) -> Any:
+        return await self._off(self._socket.recv_str)
 
     def __getattr__(self, name):
         return getattr(self._socket, name)
 
     # -- the rest of curl_cffi's AsyncWebSocket surface ---------------------
-    # `recv_str` and the send flavours are sync on the wrapped socket, so an
-    # async caller awaits an off-thread call rather than a separate protocol.
-    async def recv_str(self, timeout: Any = None) -> str | None:
-        import asyncio
-        loop = asyncio.get_running_loop()
-        return await loop.run_in_executor(None, self._socket.recv_str)
+    async def send_str(self, payload: str, timeout: Any = None) -> Any:
+        return await self._off(self._socket.send_str, payload)
 
-    async def send_str(self, payload: str, timeout: Any = None) -> None:
-        import asyncio
-        loop = asyncio.get_running_loop()
-        await loop.run_in_executor(None, self._socket.send_str, payload)
-
-    async def send_bytes(self, payload: bytes, timeout: Any = None) -> None:
-        import asyncio
-        loop = asyncio.get_running_loop()
-        await loop.run_in_executor(None, self._socket.send_bytes, payload)
+    async def send_bytes(self, payload: bytes, timeout: Any = None) -> Any:
+        return await self._off(self._socket.send_bytes, payload)
 
     send_binary = send_bytes
 
-    async def send_json(self, payload, dumps: Any = None, timeout: Any = None) -> None:
-        import asyncio
-        loop = asyncio.get_running_loop()
-        await loop.run_in_executor(None, self._socket.send_json, payload)
+    async def send_json(self, payload: Any, dumps: Any = None, timeout: Any = None) -> Any:
+        return await self._off(self._socket.send_json, payload, dumps)
 
-    async def ping(self, payload: bytes = b"", timeout: Any = None) -> None:
-        import asyncio
-        loop = asyncio.get_running_loop()
-        await loop.run_in_executor(None, self._socket.ping, payload)
+    async def ping(self, payload: Any = b"", timeout: Any = None) -> Any:
+        return await self._off(self._socket.ping, payload)
+
+    async def send(self, payload: Any, flags: Any = None, timeout: Any = None) -> Any:
+        return await self._off(self._socket.send, payload, flags)
 
     @property
     def closed(self) -> bool:
@@ -139,6 +162,7 @@ class AsyncWebSocket:
     @property
     def loop(self):
         import asyncio
+
         try:
             return asyncio.get_running_loop()
         except RuntimeError:
@@ -151,12 +175,5 @@ class AsyncWebSocket:
     async def flush(self, timeout: Any = None) -> None:
         return None
 
-    async def send(self, payload: str | bytes, flags: Any = None, timeout: Any = None) -> None:
-        import asyncio
-        loop = asyncio.get_running_loop()
-        await loop.run_in_executor(None, self._socket.send, payload)
-
     async def close(self, code: int = 1000, message: str = "", timeout: Any = None) -> None:
-        import asyncio
-        loop = asyncio.get_running_loop()
-        await loop.run_in_executor(None, self._socket.close)
+        await self._off(self._socket.close, code, message)
