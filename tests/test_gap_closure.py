@@ -599,3 +599,16 @@ def test_a_freed_job_is_not_pollable():
             job.poll()
     finally:
         handle.close()
+
+
+def test_a_module_verb_treats_cookies_as_per_request(server):
+    """curl_cffi's `cookies=` is a request argument, not a session one."""
+    import http.cookiejar as cj
+
+    jar = cj.CookieJar()
+    jar.set_cookie(cj.Cookie(0, "foreign", "1", None, False, "evil.example", True,
+                             False, "/", False, False, None, True, None, None, {}, False))
+    jar.set_cookie(cj.Cookie(0, "local", "2", None, False, "127.0.0.1", True,
+                             False, "/", False, False, None, True, None, None, {}, False))
+    echo = rc.get(f"{server.base}/echo", cookies=jar).json()["headers"]
+    assert echo["cookie"] == "local=2"

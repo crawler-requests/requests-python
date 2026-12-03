@@ -2401,7 +2401,7 @@ def request(method: str, url: str, thread: Any = None, curl_options: Any = None,
     session_kwargs = {key: kwargs.pop(key) for key in
                       ("profile", "verify", "proxy", "proxy_auth", "http1",
                        "follow_safe", "base_url", "retry", "raise_for_status",
-                       "max_filesize", "cookies", "interface", "cert", "trust_env",
+                       "max_filesize", "interface", "cert", "trust_env",
                        "headers", "auth", "curl_options", "debug", "discard_cookies",
                        "response_class", "use_thread_local_curl", "curl_infos")
                       if key in kwargs}
