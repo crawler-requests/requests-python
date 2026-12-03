@@ -310,3 +310,46 @@ def test_relative_path_under_base_url_keeps_params(server):
 def test_unserialisable_json_names_the_argument():
     with pytest.raises(rc.InvalidJSONError, match="json="):
         rc.get("http://example.com/", json={"a": object()})
+
+
+# -- session attributes take effect on later requests (curl_cffi behaviour) --
+
+def test_session_headers_attribute_applies_to_later_requests(server):
+    with rc.Session() as session:
+        session.headers["X-Session"] = "1"
+        echo = session.get(f"{server.base}/echo").json()["headers"]
+    assert echo["x-session"] == "1"
+
+
+def test_session_auth_and_params_attributes(server):
+    with rc.Session(auth=("u", "p"), params={"k": "v"}) as session:
+        r = session.get(f"{server.base}/echo")
+    assert r.json()["headers"]["authorization"].startswith("Basic ")
+    assert "k=v" in r.url
+
+
+def test_per_call_overrides_session_attribute(server):
+    with rc.Session(headers={"X-S": "session"}, params={"k": "v"}) as session:
+        r = session.get(f"{server.base}/echo", headers={"X-S": "call"})
+    assert r.json()["headers"]["x-s"] == "call"
+    assert "k=v" in r.url
+
+
+def test_session_allow_redirects_attribute(server):
+    with rc.Session() as session:
+        session.allow_redirects = False
+        assert session.get(f"{server.base}/redirect").status_code == 302
+        session.allow_redirects = True
+        assert session.get(f"{server.base}/redirect").status_code == 200
+
+
+def test_session_proxies_mapping_is_exposed(server):
+    with rc.Session(proxy="http://127.0.0.1:9") as session:
+        assert isinstance(session.proxies, dict)
+        assert session.proxies.get("all") == "http://127.0.0.1:9"
+
+
+def test_session_verify_attribute_is_kept(server):
+    with rc.Session(verify=False) as session:
+        assert session.verify is False
+        assert session.get(f"{server.base}/index.html").status_code == 200

@@ -341,6 +341,37 @@ def _redirect_history(lines: list[str]) -> list[dict[str, Any]]:
     return entries
 
 
+class _StreamContext:
+    """What :meth:`Session.stream` returns.
+
+    Usable both ways curl_cffi's is: ``with session.stream(...) as r:`` and
+    ``for r in session.stream(...):`` (it yields the one response, then closes
+    it). A plain ``Response`` is lazy enough here to serve both, this just adds
+    the iterator protocol on top of its context-manager protocol.
+    """
+
+    def __init__(self, response: "Response") -> None:
+        self._response = response
+        self._iterated = False
+
+    def __enter__(self) -> "Response":
+        return self._response
+
+    def __exit__(self, *_exc: Any) -> None:
+        self._response.close()
+
+    def __iter__(self) -> Any:
+        if self._iterated:
+            return iter(())
+        self._iterated = True
+        return iter((self._response,))
+
+    # Attribute access reads through, so a caller can also treat it as a
+    # Response when it did not use `with`.
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._response, name)
+
+
 class Session:
     """A client handle for one profile, reusing connections and cookies.
 
@@ -374,7 +405,12 @@ class Session:
                  perk: str | None = None,
                  extra_fp: Any = None, http_version: str | None = None,
                  retry_statuses: Any = None, max_recv_speed: Any = 0,
-                 trust_env: bool = True,
+                 trust_env: bool = True, proxies: Any = None,
+                 params: Any = None, auth: Any = None,
+                 allow_redirects: bool = True, max_redirects: int | None = None,
+                 impersonate: str | None = None, ja3: str | None = None,
+                 default_encoding: Any = "utf-8",
+                 curl_options: Any = None, curl_infos: Any = None,
                  _pkcs12: tuple[str, str] | None = None) -> None:
         if profile is None:
             profile = get_default_profile()
@@ -459,6 +495,28 @@ class Session:
         self._handle = Handle(self._lib, profile, options or None)
         self._open_allow_redirects = True
 
+        # -- curl_cffi's mutatable session attributes -----------------------
+        # They are read at every request, so assigning one after construction
+        # takes effect on the next call, exactly as curl_cffi behaves.
+        self.headers = Headers(_header_pairs(headers))
+        self.auth = tuple(auth) if isinstance(auth, (tuple, list)) else auth
+        self.params = dict(params or {})
+        self.verify = verify
+        self.timeout = timeout
+        self.allow_redirects = allow_redirects
+        self.max_redirects = max_redirects
+        self.impersonate = impersonate
+        self.ja3 = ja3
+        self.akamai = akamai
+        self.default_headers = default_headers
+        self.default_encoding = default_encoding
+        self.curl_options = dict(curl_options or {})
+        self.curl_infos = list(curl_infos or [])
+        # curl_cffi's spelling of the proxy: a scheme -> URL mapping, or the
+        # single `proxy` in its "all" slot.
+        self.proxies = _proxies_mapping(proxy) if proxy else None
+        self.proxy_auth = proxy_auth
+
     def _options_without_follow(self) -> dict[str, Any] | None:
         options = dict(self._options)
         options.pop("follow_safe", None)
@@ -468,7 +526,7 @@ class Session:
     def request(self, method: str, url: str, *, headers: Mapping[str, Any] | None = None,
                 body: Any = None, json: Any = None, data: Any = None, files: Any = None,
                 params: Mapping[str, Any] | None = None, cookies: Any = None,
-                auth: Any = None, allow_redirects: bool = True,
+                auth: Any = None, allow_redirects: bool | None = None,
                 retry: int | None = None, raise_for_status: bool | None = None,
                 timeout: Any = None,
                 stream: bool = False, max_filesize: Any = None,
@@ -486,6 +544,41 @@ class Session:
                 extra_fp: Any = None, base_url: str | None = None,
                 default_encoding_errors: str = "replace") -> Response:
         method = method.upper()
+        # Session-level attributes first; a per-call argument overrides them.
+        if self.headers:
+            merged = dict(self.headers)
+            if headers:
+                merged.update(headers)
+            headers = merged
+        auth = self.auth if auth is None else auth
+        if cookies is None:
+            jar = self.cookies.merge(None)
+            cookies = jar or None
+        if timeout is None:
+            timeout = self.timeout
+        if allow_redirects is None:
+            allow_redirects = self.allow_redirects
+        if max_redirects is None:
+            max_redirects = self.max_redirects
+        if impersonate is None:
+            impersonate = self.impersonate
+        if ja3 is None:
+            ja3 = self.ja3
+        if akamai is None:
+            akamai = self.akamai
+        if default_headers is None:
+            default_headers = self.default_headers
+        if default_encoding == "utf-8":
+            default_encoding = self.default_encoding
+        if self.params:
+            if params is None:
+                params = dict(self.params)
+            elif isinstance(params, Mapping):
+                merged = dict(self.params)
+                merged.update(params)
+                params = merged
+        if params is None and self.params:
+            params = dict(self.params)
         if not url:
             raise URLRequired("an empty URL was given")
         if timeout is not None:
@@ -499,7 +592,8 @@ class Session:
             # engine with "relative URL without a base".
             raise MissingSchema(
                 f"{url!r} has no scheme; pass {('https://' + url)!r} or set base_url=")
-        url = _with_params(url, params)
+        if params:
+            url = _with_params(url, params)
         attempts = self.retry if retry is None else max(0, int(retry))
         headers = self._parity_headers(headers, referer, accept_encoding, discard_cookies)
         if multipart is not None:
@@ -532,6 +626,10 @@ class Session:
             # request call can force HTTP/1.1 and nothing else.
             if str(http_version).lower() in ("v1", "1.1", "http/1.1", "http1"):
                 self._request_options["http1_only"] = True
+        if proxy is None and proxies is not None:
+            proxy = _pick_proxy(proxies)
+        if proxy is None and self.proxies:
+            proxy = _pick_proxy(self.proxies)
         if proxy is None and self.trust_env:
             proxy = _env_proxy_for(url)
         elif proxy is None:
@@ -550,7 +648,7 @@ class Session:
             bound = max([v for v in (connect, read) if v] or [0])
             self._request_timeout = bound or None
         overrides.update(overrides_hint)
-        if default_headers is not None:
+        if default_headers is not None and bool(default_headers) != bool(self._options.get("base_headers", True)):
             overrides["base_headers"] = bool(default_headers)
         if ja3 is not None:
             overrides["_ja3"] = str(ja3)
@@ -567,7 +665,8 @@ class Session:
                                                 default_encoding=default_encoding,
                                                 content_callback=content_callback,
                                                 attempts=attempts, retry=retry,
-                                                raise_for_status=raise_for_status)
+                                                raise_for_status=raise_for_status,
+                                                allow_redirects=allow_redirects)
         if stream:
             return self._stream_request(method, url, headers=headers, body=body,
                                         json=json, data=data, files=files, cookies=cookies, auth=auth,
@@ -625,7 +724,8 @@ class Session:
     def _request_on_temp_handle(self, overrides: dict[str, Any], method: str, url: str, *,
                                 headers, body, json, data, files, cookies, auth, stream,
                                 max_filesize, default_encoding, content_callback,
-                                attempts, retry, raise_for_status) -> Response:
+                                attempts, retry, raise_for_status,
+                                allow_redirects: bool = True) -> Response:
         """One request on a handle built from this session's options plus overrides.
 
         The override applies to this request only; the session's own handle is
@@ -660,7 +760,7 @@ class Session:
                                             content_callback=content_callback)
             response = temp._build_and_send(method, url, headers=headers, body=body,
                                             json=json, data=data, files=files,
-                                            cookies=cookies, auth=auth, allow_redirects=True)
+                                            cookies=cookies, auth=auth, allow_redirects=allow_redirects)
             _check_filesize(response, max_filesize or temp.max_filesize)
             _decode_with(response, default_encoding)
             if content_callback is not None:
@@ -720,6 +820,10 @@ class Session:
 
         # The follow policy lives on the handle, so a per-request change rebuilds
         # it. Redirect history recorded on the old handle is not carried over.
+        if allow_redirects is None:
+            # curl_cffi: None means the session's policy, which is "follow"
+            # unless this is the first request on a fresh handle.
+            allow_redirects = True
         if allow_redirects != self._open_allow_redirects:
             self._handle.close()
             self._handle = Handle(self._lib, self.profile,
@@ -894,14 +998,14 @@ class Session:
         """curl_cffi's QUERY verb ( RFC 9110 ``QUERY``, used by some APIs)."""
         return self.request("QUERY", url, **kwargs)
 
-    def stream(self, method: str, url: str, **kwargs: Any) -> "Response":
+    def stream(self, method: str, url: str, **kwargs: Any) -> Any:
         """``with session.stream(...) as r:`` — a request with ``stream=True``.
 
         The response is complete when it is returned (see
         :meth:`Response.iter_content`), and ``Response`` is a context manager,
         so the ``with`` form works the same way it does in curl_cffi.
         """
-        return self.request(method, url, stream=True, **kwargs)
+        return _StreamContext(self.request(method, url, stream=True, **kwargs))
 
     def ws_connect(self, url: str, on_message: Any = None, on_error: Any = None,
                    on_open: Any = None, on_close: Any = None, **kwargs: Any) -> "WebSocket":
@@ -1286,6 +1390,11 @@ def _ja3_ciphers(ids: list[int]) -> list[str]:
 
 def _ja3_curves(ids: list[int]) -> list[str]:
     return [_j3_curves[item] for item in ids if item in _j3_curves]
+
+
+def _proxies_mapping(proxy: str) -> dict[str, str]:
+    """curl_cffi's ``session.proxies`` shape for one proxy URL."""
+    return {"all": proxy}
 
 
 def _pick_proxy(proxies: Any) -> str | None:
@@ -1676,7 +1785,8 @@ def request(method: str, url: str, **kwargs: Any) -> Response:
     session_kwargs = {key: kwargs.pop(key) for key in
                       ("profile", "verify", "proxy", "proxy_auth", "http1",
                        "follow_safe", "base_url", "retry", "raise_for_status",
-                       "max_filesize", "cookies", "interface", "cert", "trust_env")
+                       "max_filesize", "cookies", "interface", "cert", "trust_env",
+                       "headers", "auth")
                       if key in kwargs}
     if timeout is not None and not pairing:
         session_kwargs["timeout"] = kwargs.pop("timeout")
