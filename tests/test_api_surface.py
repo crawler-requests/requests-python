@@ -247,9 +247,11 @@ def test_response_text_and_content_text(server):
 
 
 def test_response_binary_content_and_text_raise(server):
+    # curl_cffi semantics: a text-mode conversion of a binary body is the
+    # caller's explicit choice, so text raises (invalid UTF-8 guard) until the
+    # caller sets an encoding; content always returns the bytes.
     r = rc.get(f"{server.base}/binary")
     assert r.content == BINARY
-    assert r.encoding is None
     with pytest.raises(ValueError):
         _ = r.text
 

@@ -1,0 +1,252 @@
+"""Case-by-case parity with curl_cffi's public surface.
+
+Each test names the curl_cffi symbol it checks, so a gap reappears by name if
+a later change drops one.
+"""
+from __future__ import annotations
+
+import inspect
+import threading
+
+import curl_cffi.requests as curl
+import pytest
+
+import requests_core as rc
+from tests.server import Server
+
+
+@pytest.fixture(scope="module")
+def server():
+    instance = Server()
+    yield instance
+    instance.close()
+
+
+def _params(fn):
+    return set(inspect.signature(fn).parameters) - {"self", "method", "url"}
+
+
+def test_no_request_parameter_is_missing_from_ours():
+    theirs = _params(curl.Session.request)
+    ours = _params(rc.Session.request)
+    assert theirs - ours == set(), sorted(theirs - ours)
+
+
+def test_no_session_method_is_missing_from_ours():
+    # `cookies` is an attribute on both; everything else must exist by name too.
+    theirs = {n for n in dir(curl.Session) if not n.startswith("_")}
+    ours = {n for n in dir(rc.Session) if not n.startswith("_")}
+    assert theirs - ours == set(), sorted(theirs - ours)
+
+
+def test_every_curl_cffi_exception_name_exists():
+    import curl_cffi.requests.exceptions as theirs
+    names = [n for n in dir(theirs) if not n.startswith("_") and n[0].isupper()
+             and n not in ("Literal", "Union", "CODE2ERROR", "TYPE_CHECKING", "CurlECode")]
+    missing = [n for n in names if not hasattr(rc, n) and not hasattr(rc.exceptions, n)]
+    assert missing == [], missing
+
+
+# -- request parameters, one at a time ---------------------------------------
+
+def test_multipart_curl_mime(server):
+    form = rc.CurlMime()
+    form.addpart("field", data=b"value")
+    r = rc.post(f"{server.base}/echo", multipart=form)
+    body = r.json()["body"]
+    assert 'name="field"' in body and "value" in body
+
+
+def test_quote_default_leaves_the_url_alone(server):
+    r = rc.get(f"{server.base}/echo?a=1")
+    assert r.url.endswith("/echo?a=1")
+
+
+def test_quote_encodes_spaces_in_the_path(server):
+    url = rc.quote_path_and_params(f"{server.base}/a b/?x=1 2")
+    assert "/a%20b/" in url
+
+
+def test_max_recv_speed_says_it_is_unsupported(server):
+    with pytest.raises(ValueError, match="max_recv_speed"):
+        rc.get(f"{server.base}/echo", max_recv_speed=1024)
+
+
+def test_extra_fp_fields_reach_the_handle():
+    from curl_cffi.requests.utils import ExtraFingerprints
+    with rc.Session(extra_fp=ExtraFingerprints(tls_grease=True,
+                                               tls_permute_extensions=True,
+                                               http2_no_priority=True)) as session:
+        options = session.options()
+        assert options["grease"] is True
+        assert options["permute_extensions"] is True
+        assert options["http2_no_priority"] is True
+
+
+def test_extra_fp_tls_min_below_1_2_is_refused():
+    from curl_cffi.requests.utils import ExtraFingerprints
+    with pytest.raises(ValueError, match="tls_min_version"):
+        rc.Session(extra_fp=ExtraFingerprints(tls_min_version=4))
+
+
+def test_timeout_pair_sets_a_connect_bound(server):
+    with rc.Session() as session:
+        r = session.get(f"{server.base}/index.html", timeout=(1, 5))
+        assert r.status_code == 200
+
+
+def test_cookies_container_round_trip(server):
+    jar = rc.Cookies({"a": "1"})
+    jar.set("b", "2", domain="127.0.0.1", secure=True)
+    with rc.Session(cookies=jar) as session:
+        echo = session.get(f"{server.base}/echo").json()["headers"]
+    assert echo["cookie"] == "a=1; b=2"
+    assert jar.attributes("b")["Secure"] is True
+
+
+def test_session_verbs_trace_and_query(server):
+    r = rc.Session()
+    try:
+        assert r.trace(f"{server.base}/echo").json()["method"] == "TRACE"
+        assert r.query(f"{server.base}/echo").json()["method"] == "QUERY"
+    finally:
+        r.close()
+
+
+def test_session_stream_is_a_context_manager(server):
+    with rc.Session() as session, session.stream("GET", f"{server.base}/index.html") as r:
+        assert r.status_code == 200
+        assert r.text == "hello from requests-core"
+
+
+def test_session_upkeep_returns_a_count(server):
+    with rc.Session() as session:
+        session.get(f"{server.base}/index.html")
+        assert isinstance(session.upkeep(), int)
+
+
+def test_session_terminate_stops_an_in_flight_request():
+    session = rc.Session(timeout=30)
+    done = {}
+
+    def worker():
+        try:
+            session.get("http://10.255.255.1:81/never", timeout=30)
+        except rc.ResponseError as error:
+            done["error"] = str(error)
+
+    thread = threading.Thread(target=worker)
+    thread.start()
+    try:
+        import time
+        time.sleep(0.3)
+        session.terminate()
+    finally:
+        thread.join(10)
+        session.close()
+    assert done.get("error") == "terminated", done
+
+
+def test_reset_terminate_allows_requests_again(server):
+    with rc.Session() as session:
+        session.terminate()
+        session.reset_terminate()
+        assert session.get(f"{server.base}/index.html").status_code == 200
+        # And left set, every request reports it.
+        session.terminate()
+        with pytest.raises(rc.ResponseError, match="terminated"):
+            session.get(f"{server.base}/index.html")
+        session.reset_terminate()
+
+
+def test_response_fields_match_curl_cffi(server):
+    with rc.Session() as session:
+        r = session.get(f"{server.base}/index.html", timeout=5)
+        for name in ("charset", "charset_encoding", "default_encoding", "redirect_count",
+                     "redirect_url", "http_version", "primary_ip", "primary_port",
+                     "download_size", "upload_size", "header_size", "request_size",
+                     "response_size", "infos", "history", "local_ip", "local_port", "cookies"):
+            assert hasattr(r, name), name
+        assert r.charset == "utf-8"
+        assert r.response_size == r.download_size + r.header_size
+        assert r.download_size > 0 and r.header_size > 0
+
+
+def test_response_cookies_behave_like_a_dict(server):
+    r = rc.get(f"{server.base}/cookie")
+    assert dict(r.cookies.items())["sid"] == "abc123"
+    assert r.cookies.get("theme") == "dark"
+
+
+def test_response_markdown_requires_the_optional_packages(server):
+    r = rc.get(f"{server.base}/index.html")
+    try:
+        import markdownify, readability  # noqa: F401
+    except ImportError:
+        with pytest.raises(ImportError, match="markdownify"):
+            r.markdown()
+    else:
+        assert isinstance(r.markdown(), str)
+
+
+_TYPING_NAMES = {"Any", "Optional", "Union", "TYPE_CHECKING", "TypedDict", "Unpack",
+                 "Literal", "GenericAlias", "List", "Dict", "Callable", "RequestsError"}
+
+
+def test_module_exports_the_same_public_names():
+    theirs = {n for n in dir(curl) if not n.startswith("_")
+              and not inspect.ismodule(getattr(curl, n))}
+    ours = {n for n in dir(rc) if not n.startswith("_")}
+    assert theirs - ours == set(), sorted(theirs - ours)
+
+
+def test_async_response_methods(server):
+    import asyncio
+    with rc.Session() as session:
+        r = session.get(f"{server.base}/index.html")
+        assert asyncio.run(r.atext()) == "hello from requests-core"
+        assert asyncio.run(r.acontent()) == r.content
+
+
+def test_async_session_round_trip(server):
+    import asyncio
+
+    async def go():
+        async with rc.AsyncSession() as session:
+            return (await session.get(f"{server.base}/index.html")).status_code
+
+    assert asyncio.run(go()) == 200
+
+
+def test_websocket_methods_match_curl_cffi():
+    theirs = {n for n in dir(curl.WebSocket) if not n.startswith("_")}
+    ours = {n for n in dir(rc.WebSocket) if not n.startswith("_")}
+    # The async-only names belong to AsyncWebSocket.
+    async_only = {"autoclose", "close_code", "close_reason", "closed", "connect", "curl",
+                  "debug", "flush", "is_alive", "keep_running", "loop", "recv_fragment",
+                  "run_forever", "terminate"}
+    missing = theirs - ours - async_only
+    assert missing == set(), sorted(missing)
+
+
+def test_async_websocket_round_trip():
+    import asyncio
+    import threading
+    from http.server import ThreadingHTTPServer
+    from tests.test_stream_websocket import _WebSocketHandler
+
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), _WebSocketHandler)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    url = f"ws://127.0.0.1:{httpd.server_address[1]}/echo"
+
+    async def go():
+        with rc.Session() as session:
+            socket = rc.AsyncWebSocket(session.websocket(url))
+            await socket.send("hi")
+            return await socket.recv()
+
+    try:
+        assert asyncio.run(go()) == "hi"
+    finally:
+        httpd.shutdown()
+        httpd.server_close()

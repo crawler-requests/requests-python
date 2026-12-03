@@ -83,6 +83,13 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", "0")
         self.end_headers()
 
+    def do_TRACE(self):
+        self._echo(b"")
+
+    def do_QUERY(self):
+        length = int(self.headers.get("Content-Length") or 0)
+        self._echo(self.rfile.read(length) if length else b"")
+
     def do_OPTIONS(self):
         self._send(200, b"", extra=[("Allow", "GET, POST, PUT, PATCH, DELETE, HEAD, OPTIONS")])
 

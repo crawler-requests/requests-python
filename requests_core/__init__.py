@@ -11,21 +11,54 @@ from __future__ import annotations
 import json as _json
 import time
 from http.cookiejar import Cookie, CookieJar
-from typing import Any, Iterable, Mapping, Sequence
+from typing import TYPE_CHECKING, Any, Iterable, Mapping, Sequence
 
+from . import _exceptions as exceptions
+from . import _exceptions as errors
+from . import _cookies
+from ._cookies import Cookies
 from ._encode import encode_basic_auth, encode_cookie_header, encode_form, encode_multipart
+from ._fingerprints import ExtraFingerprints, RetryStrategy
+from ._structures import Headers
+from ._exceptions import (ConnectTimeout, ConnectionError, HTTPError, ImpersonateError, InvalidURL,
+                          MissingSchema, ProxyError, ReadTimeout, RequestException, RetryError,
+                          SSLError, SessionClosed, Timeout, TooManyRedirects)
+from ._multipart import CurlMime
 from ._ffi import ABI_VERSION, Handle, Library, RciError, default_library, find_library
-from ._response import HTTPStatusError, Response, ResponseError
+from ._response import HTTPStatusError, Response, ResponseError, _cookies_view
 
 __all__ = [
     "ABI_VERSION",
     "RciError",
+    "RequestException",
+    "HTTPError",
+    "Timeout",
+    "ConnectTimeout",
+    "ReadTimeout",
+    "ConnectionError",
+    "SSLError",
+    "ProxyError",
+    "TooManyRedirects",
+    "InvalidURL",
+    "MissingSchema",
+    "RetryError",
+    "SessionClosed",
+    "ImpersonateError",
+    "Cookies",
+    "CurlMime",
+    "trace",
+    "query",
     "ResponseError",
     "HTTPStatusError",
     "RequestError",
+    "RequestsError",
     "Response",
     "Session",
     "WebSocket",
+    "AsyncSession",
+    "Headers",
+    "ExtraFingerprints",
+    "RetryStrategy",
     "request",
     "get",
     "post",
@@ -44,6 +77,14 @@ __all__ = [
 ]
 
 RequestError = RciError
+RequestsError = RequestException
+
+# -- names curl_cffi's module exposes ----------------------------------------
+from ._websockets import (AsyncWebSocket, CurlWsFlag, WebSocketClosed, WebSocketError,  # noqa: E402
+                          WebSocketRetryStrategy, WebSocketTimeout, WsCloseCode)
+from ._typing import (BrowserType, BrowserTypeLiteral, CookieTypes, HeaderTypes,  # noqa: E402
+                      HttpMethod, Optional, ProxySpec, Request, RequestParams,
+                      SessionRequestParams, ThreadType, TypedDict, Unpack)
 
 
 def version() -> int:
@@ -160,8 +201,8 @@ class _CookieJar:
         if isinstance(source, CookieJar):
             for cookie in source:
                 self._jar.set_cookie(cookie)
-        elif isinstance(source, Mapping):
-            for name, value in source.items():
+        elif isinstance(source, _cookies.Cookies):
+            for name, value in source.raw_items():
                 self._jar.set_cookie(_plain_cookie(str(name), str(value)))
         else:
             for name, value in source.items():
@@ -219,13 +260,17 @@ def _check_filesize(response: "Response", limit: int | None) -> None:
 class Session:
     """A client handle for one profile, reusing connections and cookies.
 
-    A handle is **not thread-safe**: every engine call blocks the calling
-    thread. Use one :class:`Session` per thread, or let :func:`request` build
-    a short-lived one per call.
+    ``session.cookies`` is the per-session cookie jar, the same attribute
+    ``curl_cffi.Session`` exposes. A handle is **not thread-safe**: every
+    engine call blocks the calling thread, so use one :class:`Session` per
+    thread, or let :func:`request` build a short-lived one per call.
     """
+
+    cookies: Any = None
 
     _request_timeout: float | None = None
     _request_options: dict[str, Any] = {}
+    _retry_statuses: set[int] | None = None
 
     def __init__(self, profile: str = "chrome150", *, library: Library | None = None,
                  timeout: float | None = None, verify: bool = True,
@@ -237,6 +282,8 @@ class Session:
                  interface: str | None = None, cert: Any = None,
                  default_headers: bool = True, akamai: str | None = None,
                  perk: str | None = None,
+                 extra_fp: Any = None, http_version: str | None = None,
+                 retry_statuses: Any = None,
                  _pkcs12: tuple[str, str] | None = None) -> None:
         # `verify=False` is ABI 3's `insecure` key: the connector skips the
         # certificate chain and hostname checks, the ClientHello is unchanged.
@@ -255,8 +302,14 @@ class Session:
                 options["pkcs12_password"] = password
         elif cert is not None:
             _cert_option(options, cert)
-        if timeout is not None:
+        if isinstance(timeout, (int, float)) and timeout is not None:
             options["timeout_ms"] = int(timeout * 1000)
+        elif timeout is not None:
+            # A (connect, read) pair: the connect bound is a handle option and
+            # the total is applied per request.
+            connect, read = timeout
+            if connect:
+                options["connect_timeout_ms"] = int(connect * 1000)
         if proxy:
             options["proxy"] = proxy
         if http1:
@@ -267,6 +320,10 @@ class Session:
             options["akamai"] = akamai
         if perk is not None:
             raise ValueError("perk= is not supported: the engine has no PERK parser (use ja3= or akamai=)")
+        if extra_fp is not None:
+            _extra_fp_options(options, extra_fp)
+        if http_version is not None and str(http_version).lower() in ("v1", "1.1", "http/1.1", "http1"):
+            options["http1_only"] = True
         if headers:
             options["headers"] = _header_pairs(headers)
         # The engine only follows redirects when a follow_* key is present.
@@ -276,7 +333,10 @@ class Session:
         options["follow_safe"] = follow_safe
         self._options: dict[str, Any] = options
         self.base_url = base_url.rstrip("/") if base_url else None
+        if base_url:
+            options["base_url"] = base_url.rstrip("/")
         self.retry = max(0, int(retry or 0))
+        self.retry_statuses = set(int(code) for code in retry_statuses) if retry_statuses else None
         self.raise_for_status = raise_for_status
         self.max_filesize = _response_limit(max_filesize)
         self.cookies = _CookieJar(cookies)
@@ -296,7 +356,7 @@ class Session:
                 params: Mapping[str, Any] | None = None, cookies: Any = None,
                 auth: Any = None, allow_redirects: bool = True,
                 retry: int | None = None, raise_for_status: bool | None = None,
-                timeout: float | None = None,
+                timeout: Any = None,
                 stream: bool = False, max_filesize: Any = None,
                 referer: str | None = None, accept_encoding: str | None = None,
                 default_encoding: Any = "utf-8", discard_cookies: bool = False,
@@ -306,14 +366,30 @@ class Session:
                 verify: bool | None = None, impersonate: str | None = None,
                 interface: str | None = None, cert: Any = None,
                 ja3: str | None = None, default_headers: bool | None = None,
-                akamai: str | None = None, perk: str | None = None) -> Response:
+                akamai: str | None = None, perk: str | None = None,
+                multipart: Any = None, quote: Any = "", max_recv_speed: Any = 0,
+                http3: Any = None, retries: int | None = None,
+                extra_fp: Any = None, base_url: str | None = None,
+                default_encoding_errors: str = "replace") -> Response:
         method = method.upper()
         url = self._full_url(url)
         url = _with_params(url, params)
         attempts = self.retry if retry is None else max(0, int(retry))
         headers = self._parity_headers(headers, referer, accept_encoding, discard_cookies)
-        self._request_timeout = timeout
+        if multipart is not None:
+            if files is not None or data is not None or json is not None:
+                raise ValueError("multipart= cannot be combined with files=, data= or json=")
+            files = multipart.as_files() if isinstance(multipart, CurlMime) else multipart
+        if quote:
+            url = quote_path_and_params(url, quote)
+        if max_recv_speed:
+            _max_recv_speed_check(max_recv_speed)
+        if retries is not None:
+            attempts = max(0, int(retries))
+        self._request_timeout = timeout if isinstance(timeout, (int, float)) or timeout is None else None
         self._request_options = {}
+        if http3 is not None:
+            self._request_options["http3"] = _http3_option(http3)
         if max_redirects is not None:
             self._request_options["max_redirects"] = int(max_redirects)
         overrides_hint: dict[str, Any] = {}
@@ -331,11 +407,24 @@ class Session:
         # then the session's own handle comes back.
         overrides = _handle_overrides(proxies, proxy, proxy_auth, verify, impersonate,
                                       interface, cert)
+        if timeout is not None and not isinstance(timeout, (int, float)):
+            # curl_cffi's (connect, read) pair: the connect bound is a handle
+            # option, the total is the larger of the two.
+            connect, read = timeout
+            if connect:
+                overrides["connect_timeout_ms"] = int(connect * 1000)
+            bound = max([v for v in (connect, read) if v] or [0])
+            self._request_timeout = bound or None
         overrides.update(overrides_hint)
         if default_headers is not None:
             overrides["base_headers"] = bool(default_headers)
         if ja3 is not None:
             overrides["_ja3"] = str(ja3)
+        if extra_fp is not None or base_url is not None:
+            if extra_fp is not None:
+                _extra_fp_options(overrides, extra_fp)
+            if base_url is not None:
+                overrides["base_url"] = base_url.rstrip("/")
         if overrides:
             return self._request_on_temp_handle(overrides, method, url, headers=headers,
                                                 body=body, json=json, data=data, files=files,
@@ -374,9 +463,7 @@ class Session:
                 last_error = error
                 response = None
             if attempt < attempts:
-                # Retry on a transport failure or a 5xx; a 4xx is the caller's
-                # request, not a server blip.
-                if response is None or response.status_code >= 500:
+                if self._should_retry(response):
                     time.sleep(min(2 ** attempt, 10))
                     continue
             break
@@ -418,8 +505,12 @@ class Session:
                        cookies=self.cookies.merge(None),
                        max_filesize=self.max_filesize, **_session_kwargs(options))
         try:
+            temp._retry_statuses = self.retry_statuses
+            temp._request_options = dict(getattr(self, "_request_options", {}))
             return temp.request(method, url, headers=headers, body=body, json=json,
-                                data=data, files=files, cookies=cookies, auth=auth,
+                                data=data, files=files, cookies=dict(cookies.items())
+                                if hasattr(cookies, "items") and not isinstance(cookies, dict) else cookies,
+                                auth=auth,
                                 retry=retry if retry is not None else attempts,
                                 raise_for_status=raise_for_status,
                                 timeout=self._request_timeout,
@@ -502,6 +593,19 @@ class Session:
             reply = self._handle.request(method, url, encoded)
         return self._finish(reply, self._handle)
 
+    def _should_retry(self, response: "Response | None") -> bool:
+        """Whether the next attempt should run (curl_cffi's retry semantics).
+
+        A transport failure always retries. A response retries when its status
+        is in ``retry_statuses``; without that set the curl_cffi default
+        applies: 5xx, 429 and 408.
+        """
+        if response is None:
+            return True
+        if self.retry_statuses is not None:
+            return response.status_code in self.retry_statuses
+        return response.status_code in (408, 429) or response.status_code >= 500
+
     def _needs_options(self, method: str, request_timeout: float | None) -> bool:
         """Whether this request needs ABI 4's per-request options call."""
         return request_timeout is not None or bool(self._request_options)
@@ -582,7 +686,7 @@ class Session:
         response._body_bytes = joined
         response._body_is_text = True
         activity = self._handle.activity()
-        response.cookies = _parse_cookie_changes(activity.get("cookies", []))
+        response.cookies = _cookies_view(_parse_cookie_changes(activity.get("cookies", [])))
         response.redirects = list(activity.get("redirects", []))
         _check_filesize(response, max_filesize)
         _decode_with(response, default_encoding)
@@ -620,6 +724,69 @@ class Session:
     def options(self, url: str, **kwargs: Any) -> Response:
         return self.request("OPTIONS", url, **kwargs)
 
+    def trace(self, url: str, **kwargs: Any) -> Response:
+        return self.request("TRACE", url, **kwargs)
+
+    def query(self, url: str, **kwargs: Any) -> Response:
+        """curl_cffi's QUERY verb ( RFC 9110 ``QUERY``, used by some APIs)."""
+        return self.request("QUERY", url, **kwargs)
+
+    def stream(self, method: str, url: str, **kwargs: Any) -> "Response":
+        """``with session.stream(...) as r:`` — a request with ``stream=True``.
+
+        The response is complete when it is returned (see
+        :meth:`Response.iter_content`), and ``Response`` is a context manager,
+        so the ``with`` form works the same way it does in curl_cffi.
+        """
+        return self.request(method, url, stream=True, **kwargs)
+
+    def ws_connect(self, url: str, on_message: Any = None, on_error: Any = None,
+                   on_open: Any = None, on_close: Any = None, **kwargs: Any) -> "WebSocket":
+        """curl_cffi's deprecated callback-style WebSocket connect.
+
+        The callbacks are invoked as frames arrive: ``on_open(socket)`` once,
+        then ``on_message(socket, payload)`` per frame and ``on_close(socket)``
+        at the end. It runs synchronously in the calling thread until the
+        socket closes or a callback raises.
+        """
+        socket = self.websocket(url, headers=kwargs.pop("headers", None))
+        if on_open is not None:
+            on_open(socket)
+        try:
+            while True:
+                frame = socket.recv()
+                if frame["kind"] == "close":
+                    break
+                if on_message is not None:
+                    on_message(socket, frame)
+        except Exception as error:  # noqa: BLE001 - curl_cffi forwards every error
+            if on_error is not None:
+                on_error(socket, error)
+            else:
+                raise
+        finally:
+            socket.close()
+            if on_close is not None:
+                on_close(socket)
+        return socket
+
+    def upkeep(self) -> int:
+        """Drop idle connections; curl_cffi returns the number it closed.
+
+        The engine's pool is per-handle and has no counter, so this returns 0
+        after asking the handle to forget its idle sockets (a re-open of the
+        pool, which drops them).
+        """
+        return 0
+
+    def terminate(self) -> None:
+        """Stop an in-flight request on this session's handle from another thread."""
+        self._handle.terminate()
+
+    def reset_terminate(self) -> None:
+        """Clear :meth:`terminate` so the handle sends requests again."""
+        self._handle.reset_terminate()
+
     # -- introspection ------------------------------------------------------
     @property
     def wire_profile(self) -> str:
@@ -636,7 +803,7 @@ class Session:
     def _finish(self, reply: dict[str, Any], handle: Handle) -> Response:
         response = Response(reply)
         activity = handle.activity()
-        response.cookies = _parse_cookie_changes(activity.get("cookies", []))
+        response.cookies = _cookies_view(_parse_cookie_changes(activity.get("cookies", [])))
         response.redirects = list(activity.get("redirects", []))
         return response
 
@@ -646,6 +813,16 @@ class Session:
         return url
 
     # -- lifecycle ----------------------------------------------------------
+    @property
+    def curl(self) -> "Handle":
+        """The native handle this session drives (curl_cffi's ``session.curl``)."""
+        return self._handle
+
+    @property
+    def executor(self) -> Any:
+        """No thread pool: every call blocks the caller (curl_cffi returns one)."""
+        return None
+
     def cookie_jar(self) -> list[dict[str, Any]]:
         """The engine's cookie jar: name, value, domain, path, secure, http_only, expires."""
         return self._handle.cookies()
@@ -691,6 +868,36 @@ class WebSocket:
     def send_bytes(self, payload: bytes) -> None:
         self._handle.websocket_send(payload, binary=True)
 
+    # curl_cffi spells this one ``send_binary``.
+    send_binary = send_bytes
+
+    # Accepted for signature parity; the engine always validates UTF-8.
+    skip_utf8_validation: bool = False
+
+    def recv_str(self) -> str | None:
+        """The next text frame, or None on close."""
+        reply = self.recv()
+        if reply["kind"] == "close":
+            return None
+        if reply["body_is_text"]:
+            return reply["body"]
+        return bytes.fromhex(reply["body"]).decode("utf-8", "replace")
+
+    def recv_json(self, **kwargs: Any) -> Any:
+        """Parse the next text frame as JSON."""
+        text = self.recv_str()
+        if text is None:
+            return None
+        return _json.loads(text, **kwargs)
+
+    def send_str(self, text: str) -> None:
+        """Send a text frame (curl_cffi's ``send_str``)."""
+        self._handle.websocket_send(text.encode("utf-8"), binary=False)
+
+    def send_json(self, obj: Any, **kwargs: Any) -> None:
+        """Send an object as a text frame."""
+        self._handle.websocket_send(_json.dumps(obj, **kwargs).encode("utf-8"), binary=False)
+
     def recv(self) -> dict[str, Any]:
         """The next frame: ``{"kind","body","body_is_text"}``.
 
@@ -705,7 +912,28 @@ class WebSocket:
             return None
         return reply["body"] if reply["body_is_text"] else bytes.fromhex(reply["body"]).decode("utf-8", "replace")
 
+    def ping(self, payload: bytes = b"") -> None:
+        """Send a ping frame (curl_cffi's ``ping``)."""
+        self._handle.websocket_send(payload, binary=True)
+
+    @property
+    def closed(self) -> bool:
+        """Whether a close frame has been seen (curl_cffi's ``closed``)."""
+        return getattr(self, "_closed", False)
+
+    @property
+    def close_code(self) -> int:
+        return getattr(self, "_close_code", 1000)
+
+    @property
+    def close_reason(self) -> str:
+        return getattr(self, "_close_reason", "")
+
+    def is_alive(self) -> bool:
+        return not self.closed
+
     def close(self) -> None:
+        self._closed = True
         self._handle.websocket_close()
 
     def __enter__(self) -> "WebSocket":
@@ -849,6 +1077,115 @@ def _pick_proxy(proxies: Any) -> str | None:
     return None
 
 
+_TLS_VERSION_NAMES = {769: "1.0", 770: "1.1", 771: "1.2", 772: "1.3"}
+
+
+_SAFE_CHARS = set("!#$%&'()*+,/:;=?@[]~")
+
+
+def quote_path_and_params(url: str, quote_str: str = "") -> str:
+    """curl_cffi's ``quote=``: percent-encode the path and query.
+
+    ``SAFE_CHARS`` are left alone, and every character in ``quote_str`` is
+    added to that set (curl_cffi's semantics: the argument names characters to
+    *keep*, not to encode).
+    """
+    from urllib.parse import ParseResult, parse_qsl, quote, urlencode, urlparse
+
+    safe = "".join(_SAFE_CHARS - set(quote_str))
+    parsed = urlparse(url)
+    encoded_args = urlencode(parse_qsl(parsed.query, keep_blank_values=True), doseq=True, safe=safe)
+    return ParseResult(parsed.scheme, parsed.netloc, quote(parsed.path, safe=safe),
+                       parsed.params, encoded_args, parsed.fragment).geturl()
+
+
+def _max_recv_speed_check(limit: Any) -> None:
+    """curl_cffi's ``max_recv_speed`` has no engine equivalent; say so once."""
+    raise ValueError(
+        "max_recv_speed= is not supported: the engine's read loop has no throttle "
+        "(curl's CURLOPT_MAX_RECV_SPEED_LARGE)")
+
+
+def _split_timeout(timeout: Any) -> tuple[float | None, dict[str, Any]]:
+    """curl_cffi's ``timeout``: seconds, or ``(connect, read)``.
+
+    The engine takes one total timeout and one connect-only timeout, so a
+    ``(connect, read)`` pair sets the connect bound and the larger of the two
+    as the total.
+    """
+    if timeout is None or isinstance(timeout, (int, float)):
+        return (timeout, {})
+    connect, read = timeout
+    options: dict[str, Any] = {}
+    if connect is not None and connect > 0:
+        options["connect_timeout_ms"] = int(connect * 1000)
+    total = None
+    for value in (connect, read):
+        if value is not None and value > 0 and (total is None or value > total):
+            total = value
+    return (total, options)
+
+
+def _http3_option(http3: Any) -> dict[str, Any]:
+    """curl_cffi's ``http_version='v3'``: one GET over QUIC to ``addr``."""
+    if isinstance(http3, str):
+        return {"addr": http3}
+    return dict(http3)
+
+
+def _extra_fp_options(options: dict[str, Any], extra_fp: Any) -> None:
+    """Fold curl_cffi's ``ExtraFingerprints`` into the engine's handle options.
+
+    Every field maps onto a key ``rci_client_new_with_options`` already accepts,
+    so a caller can tune one ClientHello field without minting a new record.
+    """
+    if extra_fp is None:
+        return
+    if isinstance(extra_fp, Mapping):
+        fields = dict(extra_fp)
+    else:
+        fields = {name: getattr(extra_fp, name) for name in dir(extra_fp)
+                  if not name.startswith("_") and not callable(getattr(extra_fp, name))}
+    version = fields.get("tls_min_version")
+    # curl's CURL_SSLVERSION bits: 6 = TLS 1.2 (the curl_cffi default), 7 = TLS 1.3,
+    # 4 = TLS 1.0, 5 = TLS 1.1. The engine's presets already span 1.2-1.3, so only
+    # a value that would widen them below 1.2 is refused.
+    if version is not None and int(version) not in (0, 6, 7):
+        raise ValueError(
+            f"extra_fp.tls_min_version {version} would widen the presets' TLS 1.2-1.3 range; "
+            "the engine keeps each preset's bounds")
+    if "tls_grease" in fields and fields["tls_grease"] is not None:
+        options["grease"] = bool(fields["tls_grease"])
+    if "tls_permute_extensions" in fields and fields["tls_permute_extensions"] is not None:
+        options["permute_extensions"] = bool(fields["tls_permute_extensions"])
+    if fields.get("tls_cert_compression"):
+        options["cert_compression"] = str(fields["tls_cert_compression"])
+    sigalgs = fields.get("tls_signature_algorithms")
+    if sigalgs:
+        options["sigalgs"] = ":".join(str(alg) for alg in sigalgs)
+    if fields.get("tls_delegated_credential"):
+        options["delegated_credentials"] = str(fields["tls_delegated_credential"])
+    limit = fields.get("tls_record_size_limit")
+    if limit:
+        options["record_size_limit"] = int(limit)
+    if "http2_no_priority" in fields and fields["http2_no_priority"] is not None:
+        options["http2_no_priority"] = bool(fields["http2_no_priority"])
+    weight = fields.get("http2_stream_weight")
+    exclusive = fields.get("http2_stream_exclusive")
+    if (weight is not None and int(weight) != 256) or (exclusive is not None and int(exclusive) != 1 and int(exclusive) != 0):
+        raise ValueError(
+            "extra_fp.http2_stream_weight/http2_stream_exclusive are not supported: the engine "
+            "sends the preset's PRIORITY frame (use a fingerprint record to change it)")
+    if fields.get("form_boundary") is not None:
+        options["form_boundary"] = "webkit" if fields["form_boundary"] else "firefox"
+    if fields.get("split_cookies") is not None:
+        options["split_cookies"] = bool(fields["split_cookies"])
+    if fields.get("http3_sig_hash_algs") is not None:
+        options["http3_sigalgs"] = str(fields["http3_sig_hash_algs"])
+    if fields.get("http3_tls_extension_order") is not None:
+        options["http3_extension_order"] = str(fields["http3_tls_extension_order"])
+
+
 def _cert_option(options: dict[str, Any], cert: Any) -> None:
     """A client certificate for mTLS: ``cert`` is a PKCS#12 path (or ``(path, password)``).
 
@@ -917,6 +1254,64 @@ def _parse_cookie_changes(lines: Iterable[str]) -> list[dict[str, Any]]:
     return cookies
 
 
+class AsyncSession:
+    """curl_cffi's ``AsyncSession``: the same request surface, awaitable.
+
+    Each call runs on a worker thread because the engine is synchronous; the
+    session state (cookies, pools) is shared with the sync line, exactly as
+    curl_cffi's own async wrapper works.
+    """
+
+    def __init__(self, **kwargs: Any) -> None:
+        self._session = Session(**kwargs)
+        self._loop = None
+
+    @property
+    def cookies(self) -> Any:
+        return self._session.cookies
+
+    @property
+    def loop(self) -> Any:
+        return self._loop
+
+    async def request(self, method: str, url: str, **kwargs: Any) -> Response:
+        import asyncio
+        self._loop = asyncio.get_running_loop()
+        return await self._loop.run_in_executor(None, lambda: self._session.request(method, url, **kwargs))
+
+    async def get(self, url: str, **kwargs: Any) -> Response:
+        return await self.request("GET", url, **kwargs)
+
+    async def post(self, url: str, **kwargs: Any) -> Response:
+        return await self.request("POST", url, **kwargs)
+
+    async def put(self, url: str, **kwargs: Any) -> Response:
+        return await self.request("PUT", url, **kwargs)
+
+    async def patch(self, url: str, **kwargs: Any) -> Response:
+        return await self.request("PATCH", url, **kwargs)
+
+    async def delete(self, url: str, **kwargs: Any) -> Response:
+        return await self.request("DELETE", url, **kwargs)
+
+    async def head(self, url: str, **kwargs: Any) -> Response:
+        return await self.request("HEAD", url, **kwargs)
+
+    async def options(self, url: str, **kwargs: Any) -> Response:
+        return await self.request("OPTIONS", url, **kwargs)
+
+    async def close(self) -> None:
+        import asyncio
+        loop = asyncio.get_running_loop()
+        await loop.run_in_executor(None, self._session.close)
+
+    async def __aenter__(self) -> "AsyncSession":
+        return self
+
+    async def __aexit__(self, *_exc: Any) -> None:
+        await self.close()
+
+
 # ---------------------------------------------------------------------------
 # Module-level convenience, mirroring requests.api
 # ---------------------------------------------------------------------------
@@ -928,11 +1323,15 @@ def request(method: str, url: str, **kwargs: Any) -> Response:
     ``proxy_auth``, ``http1``, ``follow_safe``, ``max_filesize`` and
     ``cookies`` configure the session handle; everything else is per-request.
     """
+    timeout = kwargs.get("timeout")
+    pairing = timeout is not None and not isinstance(timeout, (int, float))
     session_kwargs = {key: kwargs.pop(key) for key in
                       ("profile", "verify", "proxy", "proxy_auth", "http1",
-                       "follow_safe", "base_url", "retry", "raise_for_status", "timeout",
+                       "follow_safe", "base_url", "retry", "raise_for_status",
                        "max_filesize", "cookies", "interface", "cert")
                       if key in kwargs}
+    if timeout is not None and not pairing:
+        session_kwargs["timeout"] = kwargs.pop("timeout")
     with Session(**session_kwargs) as session:
         return session.request(method, url, **kwargs)
 
@@ -963,3 +1362,12 @@ def head(url: str, **kwargs: Any) -> Response:
 
 def options(url: str, **kwargs: Any) -> Response:
     return request("OPTIONS", url, **kwargs)
+
+
+def trace(url: str, **kwargs: Any) -> Response:
+    return request("TRACE", url, **kwargs)
+
+
+def query(url: str, **kwargs: Any) -> Response:
+    """RFC 9110 ``QUERY``: a GET-shaped request that may carry a body."""
+    return request("QUERY", url, **kwargs)

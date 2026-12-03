@@ -50,7 +50,8 @@ ROUTES = {
                  "rci_client_last_headers", "rci_client_activity", "rci_client_profile", "rci_client_free",
                  "rci_request_stream", "rci_websocket_open", "rci_websocket_send",
                  "rci_websocket_recv", "rci_websocket_close",
-                 "rci_request_with_options", "rci_client_cookies", "rci_client_options"],
+                 "rci_request_with_options", "rci_client_cookies", "rci_client_options",
+                 "rci_client_terminate", "rci_client_reset_terminate"],
     "Response": ["(pure Python, decodes a response JSON)"],
 }
 

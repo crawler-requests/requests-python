@@ -285,6 +285,8 @@ _BUILTIN_SIGNATURES = {
                                  [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p], True),
     "rci_client_cookies": (ctypes.c_void_p, [ctypes.c_void_p], True),
     "rci_client_options": (ctypes.c_void_p, [ctypes.c_void_p], True),
+    "rci_client_terminate": (ctypes.c_void_p, [ctypes.c_void_p], True),
+    "rci_client_reset_terminate": (ctypes.c_void_p, [ctypes.c_void_p], True),
     # ABI 3: streaming and WebSocket.
     "rci_request_stream": (ctypes.c_void_p,
                            [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p,
@@ -523,6 +525,20 @@ class Handle:
         reply = self._lib._take(self._lib.dll.rci_request_with_options(
             self._handle, method.encode(), url.encode(), payload.encode() if payload is not None else None))
         return reply
+
+    def terminate(self) -> None:
+        """Stop a request that is in flight on another thread (ABI 4).
+
+        The blocked call on this handle returns with ``{"error":"terminated"}``;
+        later calls keep returning it until :meth:`reset_terminate`.
+        """
+        self._check()
+        self._lib._take(self._lib.dll.rci_client_terminate(self._handle))
+
+    def reset_terminate(self) -> None:
+        """Clear :meth:`terminate`, so the handle can send requests again."""
+        self._check()
+        self._lib._take(self._lib.dll.rci_client_reset_terminate(self._handle))
 
     def options(self) -> dict[str, Any]:
         """The settings this handle was built with (ABI 4's ``rci_client_options``)."""

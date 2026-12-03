@@ -45,3 +45,6 @@ class CaseInsensitiveDict(MutableMapping):
 
     def __repr__(self) -> str:
         return str(dict(self.items()))
+
+
+Headers = CaseInsensitiveDict

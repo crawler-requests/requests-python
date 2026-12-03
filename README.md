@@ -85,8 +85,10 @@ certificate for mTLS, curl's `CURLOPT_SSLCERT`/`CURLOPT_SSLKEY`.
   `max_filesize`, `referer`, `accept_encoding`, `default_encoding`,
   `discard_cookies`, `content_callback`, `max_redirects`, `http_version`,
   `proxies`/`proxy`/`proxy_auth`, `verify`, `interface`, `cert`, `impersonate`,
-  `ja3`, `default_headers`, `akamai` (a handle option: the h2
-  shape, `settings|window_update|pseudo_order`).
+  `ja3`, `default_headers`, `akamai` (a handle option: the h2 shape,
+  `settings|window_update|pseudo_order`), `extra_fp`, `multipart` (`CurlMime`),
+  `quote`, `base_url`, `http3`. The full curl_cffi name — all 32 parameters —
+  is accepted.
   Redirects are followed by default; `allow_redirects=False` stops at the
   first response, `follow_safe=True` also refuses redirects to private
   addresses.
