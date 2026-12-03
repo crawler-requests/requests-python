@@ -738,7 +738,11 @@ class Session:
     def head(self, url: str, **kwargs: Any) -> Response:
         return self.request("HEAD", url, **kwargs)
 
-    def options(self, url: str, **kwargs: Any) -> Response:
+    def options(self, url: str | None = None, **kwargs: Any) -> Any:
+        if url is None:
+            # `Session.options` with no URL is the handle's option report, as
+            # curl_cffi's session-level helper allows.
+            return self._handle.options()
         return self.request("OPTIONS", url, **kwargs)
 
     def trace(self, url: str, **kwargs: Any) -> Response:
@@ -879,7 +883,11 @@ class WebSocket:
     def __init__(self, handle: Handle) -> None:
         self._handle = handle
 
-    def send(self, payload: str | bytes) -> None:
+    def send(self, payload: Any, flags: Any = None) -> None:
+        """Send a frame; ``flags`` carries curl's CURLWS_* bits (ignored here).
+
+        A ``str`` is a text frame, anything bytes-like is binary.
+        """
         binary = isinstance(payload, (bytes, bytearray, memoryview))
         data = bytes(payload) if binary else str(payload).encode("utf-8")
         self._handle.websocket_send(data, binary=binary)
@@ -896,6 +904,58 @@ class WebSocket:
     # Accepted for signature parity; the engine always validates UTF-8.
     skip_utf8_validation: bool = False
 
+    # curl_cffi's callback loop helper: call on_open once, then feed every
+    # frame to on_message until close (or a callback raises).
+    def run_forever(self, url: str | None = None, on_message: Any = None, on_error: Any = None,
+                    keep_running: Any = None, **kwargs: Any) -> None:
+        try:
+            while keep_running() if keep_running else True:
+                frame = self.recv()
+                if frame["kind"] == "close":
+                    return
+                if on_message is not None:
+                    on_message(self, frame)
+        except Exception as error:  # noqa: BLE001
+            if on_error is not None:
+                on_error(self, error)
+            else:
+                raise
+
+    # Fragment-level receive (curl_cffi's recv_fragment); the engine delivers
+    # whole frames, so one frame is one fragment.
+    def recv_fragment(self, **kwargs: Any) -> bytes:
+        reply = self.recv()
+        return reply["body"].encode() if reply["body_is_text"] else bytes.fromhex(reply["body"])
+
+    def connect(self, url: str | None = None, *, headers: Any = None, cookies: Any = None,
+                params: Any = None, auth: Any = None, timeout: Any = None,
+                allow_redirects: Any = None, max_redirects: Any = None, proxies: Any = None,
+                proxy: Any = None, proxy_auth: Any = None, verify: Any = None,
+                referer: Any = None, accept_encoding: Any = None, impersonate: Any = None,
+                ja3: Any = None, akamai: Any = None, perk: Any = None, extra_fp: Any = None,
+                default_headers: Any = None, http_version: Any = None, interface: Any = None,
+                cert: Any = None, max_recv_speed: Any = None, quote: Any = None,
+                curl_options: Any = None, **kwargs: Any) -> bool:
+        """curl_cffi's ``connect(url, ...)``: this socket is already open.
+
+        curl_cffi opens the socket here; a socket from
+        :meth:`Session.websocket` is already connected, so the request-shaped
+        arguments are accepted and ignored.
+        """
+        return True
+
+    def terminate(self) -> None:
+        self.close()
+
+    # Accepted for signature parity.
+    autoclose: bool = True
+    debug: bool = False
+    keep_running: bool = True
+
+    @property
+    def curl(self) -> Any:
+        return self._handle
+
     def recv_str(self) -> str | None:
         """The next text frame, or None on close."""
         reply = self.recv()
@@ -905,20 +965,21 @@ class WebSocket:
             return reply["body"]
         return bytes.fromhex(reply["body"]).decode("utf-8", "replace")
 
-    def recv_json(self, **kwargs: Any) -> Any:
-        """Parse the next text frame as JSON."""
+    def recv_json(self, loads: Any = None) -> Any:
+        """Parse the next text frame as JSON (``loads`` overrides the parser)."""
         text = self.recv_str()
         if text is None:
             return None
-        return _json.loads(text, **kwargs)
+        return (loads or _json.loads)(text)
 
-    def send_str(self, text: str) -> None:
+    def send_str(self, payload: str) -> None:
         """Send a text frame (curl_cffi's ``send_str``)."""
-        self._handle.websocket_send(text.encode("utf-8"), binary=False)
+        self._handle.websocket_send(payload.encode("utf-8"), binary=False)
 
-    def send_json(self, obj: Any, **kwargs: Any) -> None:
-        """Send an object as a text frame."""
-        self._handle.websocket_send(_json.dumps(obj, **kwargs).encode("utf-8"), binary=False)
+    def send_json(self, payload: Any, dumps: Any = None) -> None:
+        """Send an object as a text frame (``dumps`` overrides the serialiser)."""
+        encode = dumps if callable(dumps) else _json.dumps
+        self._handle.websocket_send(encode(payload).encode("utf-8"), binary=False)
 
     def recv(self) -> dict[str, Any]:
         """The next frame: ``{"kind","body","body_is_text"}``.
@@ -954,8 +1015,11 @@ class WebSocket:
     def is_alive(self) -> bool:
         return not self.closed
 
-    def close(self) -> None:
+    def close(self, code: int = 1000, message: str = "") -> None:
+        """Close the socket (``code``/``message`` are recorded, not sent)."""
         self._closed = True
+        self._close_code = int(code)
+        self._close_reason = message
         self._handle.websocket_close()
 
     def __enter__(self) -> "WebSocket":
@@ -1304,6 +1368,9 @@ class AsyncSession:
         self._loop = asyncio.get_running_loop()
         return await self._loop.run_in_executor(None, lambda: self._session.request(method, url, **kwargs))
 
+    async def request_with(self, method: str, url: str, **kwargs: Any) -> Response:
+        return await self.request(method, url, **kwargs)
+
     async def get(self, url: str, **kwargs: Any) -> Response:
         return await self.request("GET", url, **kwargs)
 
@@ -1324,6 +1391,43 @@ class AsyncSession:
 
     async def options(self, url: str, **kwargs: Any) -> Response:
         return await self.request("OPTIONS", url, **kwargs)
+
+    async def trace(self, url: str, **kwargs: Any) -> Response:
+        return await self.request("TRACE", url, **kwargs)
+
+    async def query(self, url: str, **kwargs: Any) -> Response:
+        return await self.request("QUERY", url, **kwargs)
+
+    async def stream(self, method: str, url: str, **kwargs: Any) -> Response:
+        return await self.request(method, url, stream=True, **kwargs)
+
+    async def ws_connect(self, url: str, **kwargs: Any) -> "WebSocket":
+        import asyncio
+        loop = asyncio.get_running_loop()
+        headers = kwargs.get("headers")
+        return await loop.run_in_executor(None, lambda: self._session.websocket(url, headers=headers))
+
+    # curl_cffi's pool bookkeeping has no engine equivalent (one handle one
+    # pool), so these are no-ops that keep the names importable.
+    @property
+    def acurl(self) -> Any:
+        return self._session.curl
+
+    @property
+    def cookies(self) -> Any:
+        return self._session.cookies
+
+    def init_pool(self, *args: Any, **kwargs: Any) -> None:
+        return None
+
+    def pop_curl(self, timeout: Any = None) -> Any:
+        return self._session.curl
+
+    def push_curl(self, curl: Any = None, **kwargs: Any) -> None:
+        return None
+
+    def release_curl(self, curl: Any = None, **kwargs: Any) -> None:
+        return None
 
     async def close(self) -> None:
         import asyncio

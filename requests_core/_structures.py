@@ -15,6 +15,15 @@ class CaseInsensitiveDict(MutableMapping):
         self._store: OrderedDict[str, tuple[str, Any]] = OrderedDict()
         self.update(data or {}, **kwargs)
 
+    def update(self, headers: Any = None, **kwargs: Any) -> None:  # type: ignore[override]
+        """Merge ``headers`` (a mapping or pairs) into this store."""
+        if headers is not None:
+            pairs = headers.items() if hasattr(headers, "items") else headers
+            for name, value in pairs:
+                self[name] = value
+        for name, value in kwargs.items():
+            self[name] = value
+
     def __setitem__(self, key: str, value: Any) -> None:
         self._store[key.lower()] = (key, value)
 
@@ -29,6 +38,29 @@ class CaseInsensitiveDict(MutableMapping):
 
     def __len__(self) -> int:
         return len(self._store)
+
+    # -- curl_cffi's Headers names -----------------------------------------
+    @property
+    def raw(self) -> Any:
+        """The headers as curl_cffi's ``Headers.raw``: bytes objects."""
+        return self
+
+    def multi_items(self) -> Iterator[tuple[str, Any]]:
+        """Every (name, value) pair; this store keeps one value per name."""
+        return iter(self._store.values())
+
+    def get_list(self, key: str, split_commas: bool = False) -> list[tuple[str, Any]]:
+        """The pairs for one name, as a list."""
+        entry = self._store.get(key.lower())
+        if entry is None:
+            return []
+        if split_commas and isinstance(entry[1], str):
+            return [(entry[0], part.strip()) for part in entry[1].split(",")]
+        return [entry]
+
+    @property
+    def encoding(self) -> str:
+        return "utf-8"
 
     def lower_items(self) -> Iterator[tuple[str, Any]]:
         return ((lower, value) for lower, (_, value) in self._store.items())

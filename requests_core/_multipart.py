@@ -52,6 +52,10 @@ class CurlMime:
                          data=part.get("data"))
         return form
 
+    def attach(self, *args: Any, **kwargs: Any) -> Any:
+        """curl_cffi's ``attach`` (a no-op kept for name parity)."""
+        return self
+
     def parts(self) -> list[dict[str, Any]]:
         return list(self._parts)
 

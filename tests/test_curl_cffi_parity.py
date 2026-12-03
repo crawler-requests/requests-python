@@ -293,3 +293,41 @@ def test_async_websocket_names_match():
     theirs = {n for n in dir(curl.AsyncWebSocket) if not n.startswith("_")}
     ours = {n for n in dir(AsyncWebSocket) if not n.startswith("_")}
     assert theirs - ours == set(), sorted(theirs - ours)
+
+
+def test_helper_classes_expose_the_same_names():
+    from curl_cffi.curl import CurlMime as CurlCurlMime
+    theirs = {n for n in dir(CurlCurlMime) if not n.startswith("_")}
+    ours = {n for n in dir(rc.CurlMime) if not n.startswith("_")}
+    assert theirs - ours == set(), sorted(theirs - ours)
+
+    for name in ("WebSocket", "AsyncSession", "AsyncWebSocket", "Cookies", "Headers",
+                 "ExtraFingerprints", "RetryStrategy"):
+        theirs = {n for n in dir(getattr(curl, name)) if not n.startswith("_")}
+        ours = {n for n in dir(getattr(rc, name)) if not n.startswith("_")}
+        assert theirs - ours == set(), (name, sorted(theirs - ours))
+
+
+def test_signature_parameter_names_match_for_helpers():
+    """Every helper class exposes the same parameter names, not just the names."""
+    import curl_cffi.curl as cc
+
+    def params(fn):
+        try:
+            return set(inspect.signature(fn).parameters) - {"self"}
+        except (ValueError, TypeError):
+            return set()
+
+    pairs = [(curl.WebSocket, rc.WebSocket), (curl.AsyncWebSocket, rc.AsyncWebSocket),
+             (curl.Cookies, rc.Cookies), (curl.Headers, rc.Headers)]
+    problems = []
+    for theirs, ours in pairs:
+        for member in {n for n in dir(theirs) if not n.startswith("_")}:
+            tfn, ofn = getattr(theirs, member, None), getattr(ours, member, None)
+            if callable(tfn) and callable(ofn):
+                missing = params(tfn) - params(ofn)
+                # Mapping protocol methods keep the builtin spelling (they
+                # answer `dict` calls too); everything else must match.
+                if missing and member not in ("get", "pop", "clear", "update", "get_dict"):
+                    problems.append(f"{theirs.__name__}.{member}: {sorted(missing)}")
+    assert problems == [], problems

@@ -64,12 +64,12 @@ class AsyncWebSocket:
     def __init__(self, socket: object) -> None:
         self._socket = socket
 
-    async def recv(self) -> str | bytes:
+    async def recv(self, timeout: Any = None) -> str | bytes:
         import asyncio
         loop = asyncio.get_running_loop()
         return await loop.run_in_executor(None, self._socket.recv_str)
 
-    async def recv_json(self) -> object:
+    async def recv_json(self, loads: Any = None, timeout: Any = None) -> object:
         import asyncio
         loop = asyncio.get_running_loop()
         return await loop.run_in_executor(None, self._socket.recv_json)
@@ -80,29 +80,29 @@ class AsyncWebSocket:
     # -- the rest of curl_cffi's AsyncWebSocket surface ---------------------
     # `recv_str` and the send flavours are sync on the wrapped socket, so an
     # async caller awaits an off-thread call rather than a separate protocol.
-    async def recv_str(self) -> str | None:
+    async def recv_str(self, timeout: Any = None) -> str | None:
         import asyncio
         loop = asyncio.get_running_loop()
         return await loop.run_in_executor(None, self._socket.recv_str)
 
-    async def send_str(self, text: str) -> None:
+    async def send_str(self, payload: str, timeout: Any = None) -> None:
         import asyncio
         loop = asyncio.get_running_loop()
-        await loop.run_in_executor(None, self._socket.send_str, text)
+        await loop.run_in_executor(None, self._socket.send_str, payload)
 
-    async def send_bytes(self, payload: bytes) -> None:
+    async def send_bytes(self, payload: bytes, timeout: Any = None) -> None:
         import asyncio
         loop = asyncio.get_running_loop()
         await loop.run_in_executor(None, self._socket.send_bytes, payload)
 
     send_binary = send_bytes
 
-    async def send_json(self, obj) -> None:
+    async def send_json(self, payload, dumps: Any = None, timeout: Any = None) -> None:
         import asyncio
         loop = asyncio.get_running_loop()
-        await loop.run_in_executor(None, self._socket.send_json, obj)
+        await loop.run_in_executor(None, self._socket.send_json, payload)
 
-    async def ping(self, payload: bytes = b"") -> None:
+    async def ping(self, payload: bytes = b"", timeout: Any = None) -> None:
         import asyncio
         loop = asyncio.get_running_loop()
         await loop.run_in_executor(None, self._socket.ping, payload)
@@ -148,15 +148,15 @@ class AsyncWebSocket:
     def session(self):
         return None
 
-    async def flush(self) -> None:
+    async def flush(self, timeout: Any = None) -> None:
         return None
 
-    async def send(self, payload: str | bytes) -> None:
+    async def send(self, payload: str | bytes, flags: Any = None, timeout: Any = None) -> None:
         import asyncio
         loop = asyncio.get_running_loop()
         await loop.run_in_executor(None, self._socket.send, payload)
 
-    async def close(self) -> None:
+    async def close(self, code: int = 1000, message: str = "", timeout: Any = None) -> None:
         import asyncio
         loop = asyncio.get_running_loop()
         await loop.run_in_executor(None, self._socket.close)

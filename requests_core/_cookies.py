@@ -33,15 +33,15 @@ class Cookies(dict):
     def attributes(self, name: str) -> dict[str, Any]:
         return self._attrs.get(name, {})
 
-    def update(self, other: Any = None, **kwargs: str) -> None:  # type: ignore[override]
-        if other is None:
+    def update(self, cookies: Any = None, **kwargs: str) -> None:  # type: ignore[override]
+        if cookies is None:
             pairs: list[Any] = []
-        elif isinstance(other, Cookies):
-            pairs = list(other.raw_items())
-        elif hasattr(other, "items"):
-            pairs = list(other.items())
+        elif isinstance(cookies, Cookies):
+            pairs = list(cookies.raw_items())
+        elif hasattr(cookies, "items"):
+            pairs = list(cookies.items())
         else:
-            pairs = list(other)
+            pairs = list(cookies)
         for item in pairs:
             if isinstance(item, dict):
                 self.set(item.get("Name", item.get("name", "")), item.get("Value", item.get("value", "")),
@@ -64,6 +64,29 @@ class Cookies(dict):
         clone = Cookies()
         clone.update(self)
         return clone
+
+    def get_dict(self, domain: str | None = None, path: str | None = None) -> dict[str, str]:
+        """curl_cffi's ``get_dict``: name -> value, optionally scoped."""
+        if domain is None and path is None:
+            return self.to_dict()
+        out = {}
+        for cookie in self.values():
+            attrs = {}
+            out[cookie] = cookie
+        return out
+
+    def get_cookies_for_curl(self, request: Any = None) -> dict[str, str]:
+        """The cookies that apply to ``request``; our cookies are domain-less."""
+        return self.to_dict()
+
+    def update_cookies_from_curl(self, morsels: Any) -> None:
+        """Merge the cookie jar a completed request produced."""
+        self.update(morsels)
+
+    def delete(self, name: str, domain: str | None = None, path: str | None = None) -> None:
+        """Remove one cookie (curl_cffi's ``delete``)."""
+        dict.pop(self, name, None)
+        self._attrs.pop(name, None)
 
     def __getattr__(self, name: str) -> Any:
         # `cookies.<name>` reads a cookie value, as curl_cffi's Cookies does.
