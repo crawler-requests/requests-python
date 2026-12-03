@@ -79,14 +79,24 @@ RciClient *rci_client_new(const char *profile);
  *     "follow_redirects": true,     kept for compatibility; the policy below decides,
  *     "follow_safe": false,         set it to follow: true refuses private targets,
  *     "pool_max_idle_per_host": 4,
- *     "headers": [["name","value"], ...],   added to every request,
+ *     "headers": [["name","value"], ...],   added to every request; a null
+ *                                  value removes that preset header, as an
+ *                                  empty string does (curl_cffi's None),
  *     "split_cookies": false,
  *     "http1_only": false,
  *     "insecure": false,           skip TLS certificate and hostname checks
  *     "connect_timeout_ms": 5000,  bound connection establishment alone,
  *     "interface": "eth0",         bind outbound sockets to this interface,
+ *     "dns": "1.1.1.1,8.8.8.8",    DNS servers for lookups (string or array;
+ *                                  "ip:port" accepted, port 53 otherwise),
+ *     "doh_url": "https://1.1.1.1/dns-query",
+ *                                  resolve through DNS-over-HTTPS instead;
+ *                                  https only, wins over "dns",
  *     "pkcs12_base64": "...",      client certificate (mTLS), PKCS#12 bytes
  *     "pkcs12_password": "...",    as standard base64, with this passphrase
+ *     "cert_pem_base64": "...",    client certificate chain as PEM, base64,
+ *     "key_pem_base64": "...",     with its PKCS#8 private key; both required,
+ *                                  and they win over pkcs12_* when both are set,
  *
  *     // fingerprint knobs, the ClientBuilder setters curl_cffi's extra_fp tunes:
  *     "base_headers": false,       drop the preset's own headers,
@@ -113,12 +123,16 @@ RciClient *rci_client_new(const char *profile);
  *     "status_request": true,
  *     "trust_anchors": "2.16.840.1.101.3.4.1.1,...",
  *     "record_size_limit": 16385,
+ *     "tls_min_version": "1.2",            the lowest TLS version allowed
+ *     "http2_stream_weight": 220,          outgoing HEADERS stream weight (1..=256)
+ *     "http2_stream_exclusive": 1,         its exclusive bit (0 or 1)
  *     "delegated_credentials": "...",
  *     "key_shares_limit": 1,
  *     "form_boundary": "webkit"|"firefox",
  *     "header_order": "x-a,x-b",
  *     "http3_settings": "...", "http3_curves": "...", "http3_sigalgs": "...",
  *     "http3_pseudo_order": "masp", "http3_header_order": "x-a,x-b",
+ *     "http3_extension_order": "0-5-10-...",
  *     "quic_cid": "webkit"|"firefox", "initial_packet_number": 1,
  *     "quic_transport_parameters": "...",
  *     "ws_header_order": "...", "ws_disable_ticket": true,
@@ -132,6 +146,7 @@ RciClient *rci_client_new(const char *profile);
  *     "retry": 2,                  retry transient protocol errors this many times,
  *     "retry_statuses": [429,503], also retry these status codes,
  *     "ca_pem": "<PEM>",           extra trust roots (curl_cffi verify=<path>),
+ *     "no_system_proxy": true,     ignore HTTP(S)_PROXY/ALL_PROXY (curl_cffi trust_env=False),
  *
  *     // raw fingerprint strings (curl_cffi's ja3= / akamai=):
  *     "ja3": "771,4865-4866-...,0-23-...,29-23,0",
@@ -272,14 +287,17 @@ char *rci_websocket_close(RciClient *handle);
 
 /* Send a request with per-request options. `options_json` is an object whose
  * keys are all optional; an unknown key is an error:
- *   {"headers":[["name","value"], ...],
+ *   {"headers":[["name","value"], ...],   a null value removes the header even
+ *                                        when the request or its preset adds
+ *                                        it (curl_cffi's None); "" sends it empty
  *    "body":"...", "body_hex":false,     body as text, or lowercase hex bytes
  *    "params":[["k","v"], ...],          appended to the URL query
  *    "json":{...},                       body + Content-Type: application/json
  *    "form":[["k","v"], ...],            urlencoded body
  *    "auth":["user","pass"],             Authorization: Basic
  *    "timeout_ms":30000,
- *    "allow_redirects":true|false,       overrides the handle's policy
+ *    "allow_redirects":true|false|"safe",  overrides the handle's policy; "safe"
+ *                                        follows GET/HEAD only (curl_cffi's mode)
  *    "max_redirects":10,                 a redirect cap (wins over the boolean)
  *    "http1_only":true,                  force HTTP/1.1 for this request
  *    "accept_encoding":"gzip, br",
@@ -289,14 +307,19 @@ char *rci_websocket_close(RciClient *handle);
  *                                        multipart form (curl_cffi's files=)
  *    "ciphers":"...", "curves":"...", "extension_order":"...",  TLS lists
  *    "ja3":"771,...",                    a JA3 string for this request
+ *    "tls_min_version":"1.2",            the lowest TLS version for this request
+ *    "http2_stream_weight":220,          outgoing HEADERS stream weight (1..=256)
+ *    "http2_stream_exclusive":1,         its exclusive bit (0 or 1)
  *    "http3":{"addr":"ip:port","host":null,"path":null}}
  * HTTP/3 takes a GET: `headers`, `body`, `json` and `form` are rejected with
  * it. over HTTP/3.
  *
  * The response object is the rci_request shape plus
  *   "ok":true|false, "reason":"OK", "elapsed_ms":12,
- *   "download_size":34, "upload_size":0, "header_size":120, "redirect_count":0,
- *   "primary_ip":"1.2.3.4", "primary_port":443
+ *   "download_size":34, "upload_size":0, "header_size":120,
+ *   "response_size":154, "redirect_count":0,
+ *   "primary_ip":"1.2.3.4", "primary_port":443,
+ *   "local_ip":"172.16.0.2", "local_port":51234
  * Over HTTP/3 it is the rci_http3_get shape (no `version`/`url`/`headers`)
  * with the same extra keys. Failure: {"error":"..."}. */
 /* @since ABI 4 (2026-12-03) */

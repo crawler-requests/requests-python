@@ -66,13 +66,13 @@
     },
     {
       "path": "x86_64-unknown-linux-gnu/librust_curl_impersonate_ffi.so",
-      "sha256": "5f2c36630c4ed34b6b97be44c52c71df55003a894cd58061de482a22a83bdde9",
-      "bytes": 11023552
+      "sha256": "38ed37b3d7ffe8660787a553b6cf40e3a59b2bd73ae08773380b781258eaf591",
+      "bytes": 11265024
     },
     {
       "path": "x86_64-unknown-linux-gnu/rci.h",
-      "sha256": "a897fb4666959160c4d2c65ab428578155a9ddb2fab766fc39c0233063377c23",
-      "bytes": 17575
+      "sha256": "3195737db9cbfeee4e2ea43e091b71e73edd6ce9c71b09ae1c698196ad05cddf",
+      "bytes": 19289
     },
     {
       "path": "x86_64-unknown-linux-musl/librust_curl_impersonate_ffi.so",
@@ -91,8 +91,8 @@
     },
     {
       "path": "abi-shapes.json",
-      "sha256": "d9a32c49383444ab41b0c8e4f0507d9eb2e8d20e93e0dd6dea2611526ca1501c",
-      "bytes": 1833
+      "sha256": "7dad66b80ecef804fb4da894fac3ce58912bd813b62709bd377cd1231daff4cc",
+      "bytes": 2116
     }
   ],
   "notes": "regenerate with scripts/native_versions.py refresh; do not edit by hand"
