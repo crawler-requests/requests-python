@@ -32,9 +32,10 @@ class ExtraFingerprints:
 
 @dataclass
 class RetryStrategy:
-    """curl_cffi's retry backoff knobs (seconds)."""
+    """curl_cffi's retry policy: ``count`` attempts, then ``delay`` seconds
+    with ``jitter`` and a ``backoff`` of ``"linear"``/``"exponential"``."""
 
-    delay: float = 0
-    backoff: float = 0
-    jitter: float = 0
-    max_retries: int = 0
+    count: int = 0
+    delay: float = 0.0
+    jitter: float = 0.0
+    backoff: str = "linear"

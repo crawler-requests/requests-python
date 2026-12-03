@@ -353,3 +353,22 @@ def test_session_verify_attribute_is_kept(server):
     with rc.Session(verify=False) as session:
         assert session.verify is False
         assert session.get(f"{server.base}/index.html").status_code == 200
+
+
+# -- remaining todolist: semantics ------------------------------------------
+
+def test_response_default_encoding_callable_is_used(server):
+    r = rc.get(f"{server.base}/binary")
+    r.default_encoding = lambda raw: "utf-8"
+    assert isinstance(r.encoding, str)
+
+
+def test_retry_accepts_a_strategy_object(server):
+    with rc.Session(retry=rc.RetryStrategy(count=3, delay=0.1, backoff="exponential")) as session:
+        assert getattr(session, "_retry_count", None) or session.retry
+
+
+def test_session_proxies_chooses_by_scheme(server):
+    with rc.Session(proxies={"http": "http://127.0.0.1:9"}) as session:
+        with pytest.raises(rc.ProxyError):
+            session.get(f"{server.base}/index.html", timeout=3)

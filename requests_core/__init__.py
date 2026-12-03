@@ -480,7 +480,7 @@ class Session:
         self.base_url = base_url.rstrip("/") if base_url else None
         if base_url:
             options["base_url"] = base_url.rstrip("/")
-        self.retry = max(0, int(retry or 0))
+        self.retry = _retry_strategy(retry)
         self.retry_statuses = set(int(code) for code in retry_statuses) if retry_statuses else None
         self.max_recv_speed = int(max_recv_speed or 0)
         self.raise_for_status = raise_for_status
@@ -519,7 +519,12 @@ class Session:
         self.curl_infos = list(curl_infos or [])
         # curl_cffi's spelling of the proxy: a scheme -> URL mapping, or the
         # single `proxy` in its "all" slot.
-        self.proxies = _proxies_mapping(proxy) if proxy else None
+        if proxies:
+            self.proxies = dict(proxies) if isinstance(proxies, Mapping) else _proxies_mapping(str(proxies))
+        elif proxy:
+            self.proxies = _proxies_mapping(proxy)
+        else:
+            self.proxies = None
         self.proxy_auth = proxy_auth
         self._built_options = {k: v for k, v in self._handle_options().items() if k != "_profile"}
         self._built_profile = self._base_profile
@@ -531,7 +536,7 @@ class Session:
             options["insecure"] = True
         else:
             options.pop("insecure", None)
-        proxy = _pick_proxy(self.proxies) if getattr(self, "proxies", None) else None
+        proxy = _pick_proxy(self.proxies, self.base_url) if getattr(self, "proxies", None) else None
         if proxy:
             if getattr(self, "proxy_auth", None):
                 user, password = (self.proxy_auth if isinstance(self.proxy_auth, (tuple, list))
@@ -650,7 +655,7 @@ class Session:
                 f"{url!r} has no scheme; pass {('https://' + url)!r} or set base_url=")
         if params:
             url = _with_params(url, params)
-        attempts = self.retry if retry is None else max(0, int(retry))
+        attempts = self.retry.count if retry is None else _retry_strategy(retry).count
         headers = self._parity_headers(headers, referer, accept_encoding, discard_cookies)
         if multipart is not None:
             if files is not None or data is not None or json is not None:
@@ -683,9 +688,9 @@ class Session:
             if str(http_version).lower() in ("v1", "1.1", "http/1.1", "http1"):
                 self._request_options["http1_only"] = True
         if proxy is None and proxies is not None:
-            proxy = _pick_proxy(proxies)
+            proxy = _pick_proxy(proxies, url)
         if proxy is None and self.proxies:
-            proxy = _pick_proxy(self.proxies)
+            proxy = _pick_proxy(self.proxies, url)
         if proxy is None and self.trust_env:
             proxy = _env_proxy_for(url)
         elif proxy is None:
@@ -1448,12 +1453,21 @@ def _ja3_curves(ids: list[int]) -> list[str]:
     return [_j3_curves[item] for item in ids if item in _j3_curves]
 
 
+def _retry_strategy(value: Any) -> Any:
+    """Normalise ``retry`` (int or :class:`RetryStrategy`) to the object."""
+    if value is None:
+        return RetryStrategy()
+    if isinstance(value, RetryStrategy):
+        return value
+    return RetryStrategy(count=max(0, int(value)))
+
+
 def _proxies_mapping(proxy: str) -> dict[str, str]:
     """curl_cffi's ``session.proxies`` shape for one proxy URL."""
     return {"all": proxy}
 
 
-def _pick_proxy(proxies: Any) -> str | None:
+def _pick_proxy(proxies: Any, url: str | None = None) -> str | None:
     """The proxy for the URL scheme a request is about to use.
 
     ``proxies`` is requests-shaped: a URL string, or a mapping whose keys are
@@ -1463,11 +1477,14 @@ def _pick_proxy(proxies: Any) -> str | None:
     if isinstance(proxies, str):
         return proxies
     if isinstance(proxies, Mapping):
-        # curl_cffi puts a single proxy in the "all" slot; requests uses the
-        # scheme names. All three are accepted.
-        for scheme in ("all", "https", "http"):
-            if proxies.get(scheme):
-                return str(proxies[scheme])
+        # "all" (curl_cffi's single proxy) beats the per-scheme entries for any
+        # URL; otherwise the URL's scheme decides.
+        if proxies.get("all"):
+            return str(proxies["all"])
+        scheme = (url or "").split("://", 1)[0].lower() if url else ""
+        for candidate in (scheme, "https", "http"):
+            if candidate and proxies.get(candidate):
+                return str(proxies[candidate])
         return None
     return None
 

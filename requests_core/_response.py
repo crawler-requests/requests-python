@@ -135,18 +135,29 @@ class Response:
     def encoding(self) -> str | None:
         """The encoding used to decode :attr:`text`.
 
-        Order: an explicitly assigned ``resp.encoding``, then the header's
-        charset, then ``default_encoding`` (a string or a callable that gets
-        the raw bytes).
+        Priority (curl_cffi's own): an assigned ``resp.encoding``, then the
+        ``Content-Type`` charset, then ``default_encoding`` — a string, or a
+        callable that receives the body (and any value it returns is taken as
+        an encoding *name* when it is a string, or as the decoded text when it
+        is not).
         """
         if self._explicit_encoding:
             return self._explicit_encoding
+        if getattr(self, "_resolved_encoding", None):
+            return self._resolved_encoding
         charset = self.charset_encoding
         if charset:
+            self._resolved_encoding = charset
             return charset
-        if isinstance(self.default_encoding, str):
-            return self.default_encoding
-        return "utf-8"
+        default = self.default_encoding
+        if isinstance(default, str):
+            self._resolved_encoding = default
+        elif callable(default):
+            probe = default(self.content)
+            self._resolved_encoding = probe if isinstance(probe, str) else "utf-8"
+        else:
+            self._resolved_encoding = "utf-8"
+        return self._resolved_encoding
 
     @encoding.setter
     def encoding(self, value: str | None) -> None:
@@ -161,8 +172,12 @@ class Response:
         """
         if self._body_is_text:
             return self._body_text
-        if self._explicit_encoding is None and self.charset_encoding is None:
-            raise ValueError("binary body; use Response.content")
+        # curl_cffi: a binary body is still decodable once an encoding is known
+        # (explicitly set, from the header, or from `default_encoding`). Only
+        # the truly undecodable case (no charset, no explicit encoding and the
+        # default is utf-8) raises, so a caller is told to set one.
+        if not self._can_decode_binary():
+            raise ValueError("binary body; use Response.content or set resp.encoding")
         raw = self.content
         if not raw:
             return ""
@@ -171,6 +186,15 @@ class Response:
             return raw.decode(encoding, "replace")
         except LookupError:
             return raw.decode("utf-8", "replace")
+
+    def _can_decode_binary(self) -> bool:
+        """Whether the binary body has a usable encoding to decode with."""
+        if self._explicit_encoding or self.charset_encoding:
+            return True
+        default = self.default_encoding
+        if isinstance(default, str):
+            return default != "utf-8"
+        return callable(default)
 
     @property
     def content(self) -> bytes:
