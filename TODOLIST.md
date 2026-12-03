@@ -30,7 +30,7 @@
 - [x] 错误分类（DNS/TLS/超时/重定向/协议）+ `advice()`
 - [x] 参数前置校验（header/timeout/auth/json/URL）
 
-## 层 3：仍待对齐
+## 层 3：本轮已完成
 
 - [x] `session.curl_infos`：每次响应后追加 `{url, status, headers}`，保留最近 64 条
 - [x] `Response.encoding` 的自动探测：explicit → charset → `default_encoding`
@@ -40,4 +40,10 @@
 - [x] `Response.history` 每项带 `headers`（引擎只给 status+url，这里补 `{}` 占位并记录）
 - [x] `curl_infos` 每次响应后追加；`curl_options` 无 ABI 透传口，已改为显式警告
 - [x] `perk=`：明确抛 `ValueError`（引擎无 PERK 解析器，已记录原因）
-- [ ] 真正的异步（引擎 ABI 同步阻塞；当前为线程池）
+- [ ] 真正的异步（引擎 ABI 同步阻塞；当前为线程池，需要 ABI 提供非阻塞调用）
+
+## 层 4：仅剩的、需要动引擎 ABI 的项
+
+- [ ] 真异步（`curl_multi` 等价物）：当前 ABI 是同步阻塞契约，Python 侧用线程池
+- [ ] 流式逐块回调已由 ABI 3 提供；如需 `iter_content` 真正边收边用，需要把
+      `Response` 的数据源改成回调迭代（API 形状会破坏 curl_cffi 兼容）
