@@ -10,7 +10,7 @@ from ._structures import CaseInsensitiveDict
 HeaderTypes = Union[Mapping[str, Any], Iterable[Sequence[str]], CaseInsensitiveDict, None]
 CookieTypes = Union[Cookies, Mapping[str, str], Iterable[Sequence[str], None]] if False else Any  # noqa: E501
 ProxySpec = Union[str, Mapping[str, str], None]
-Request = Any
+from ._response import Request  # noqa: E402  (curl_cffi's `Request` model)
 RequestParams = dict
 SessionRequestParams = dict
 ThreadType = Any

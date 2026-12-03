@@ -12,6 +12,25 @@ from ._exceptions import (BinaryBodyError, FileModeWarning, HTTPError, RequestEx
                           RequestsWarning)
 from ._structures import CaseInsensitiveDict
 
+class Request:
+    """The request a response was sent for (curl_cffi's ``Request``).
+
+    ``url``, ``method`` and ``headers`` describe what went on the wire;
+    ``body`` is the request body as bytes, or None when there was none.
+    """
+
+    def __init__(self, url: str, headers: Any, method: str,
+                 body: bytes | None = None) -> None:
+        """The same required arguments curl_cffi's ``Request`` takes."""
+        self.url = url
+        self.headers = headers if headers is not None else {}
+        self.method = method
+        self.body = body
+
+    def __repr__(self) -> str:
+        return f"<Request [{self.method}]>"
+
+
 _CHARSET = re.compile("charset=(?P<cs>[^;]+)", re.IGNORECASE)
 
 # curl_cffi reports curl's CURL_HTTP_VERSION number (HTTP/2 -> 3, HTTP/3 -> 30);
@@ -131,6 +150,7 @@ class Response:
         self.redirect_url: str = reply.get("redirect_url") or ""
         # curl_cffi's `cache=` is a session option and the engine flags a hit.
         self.cached: bool = bool(reply.get("cached", False))
+        self.request: "Request | None" = _request_of(reply)
         self.history: list[dict[str, Any]] = []
         self.infos: dict[str, Any] = {}
         self.default_encoding: Any = "utf-8"
@@ -439,6 +459,19 @@ class Response:
 
     def __repr__(self) -> str:
         return f"<Response [{self.status_code}]>"
+
+
+def _request_of(reply: dict[str, Any]) -> "Request | None":
+    """curl_cffi's ``Response.request``: what the transport actually sent."""
+    sent = reply.get("request")
+    if not isinstance(sent, dict):
+        return None
+    headers = {}
+    for pair in sent.get("headers") or []:
+        if isinstance(pair, (list, tuple)) and len(pair) == 2:
+            headers[str(pair[0])] = pair[1]
+    return Request(url=str(sent.get("url") or reply.get("url") or ""), headers=headers,
+                   method=str(sent.get("method") or ""), body=None)
 
 
 def _cookies_view(values: list[dict[str, Any]]) -> "Cookies":

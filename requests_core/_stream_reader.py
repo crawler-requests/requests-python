@@ -154,31 +154,34 @@ class ResponseStream:
         iterating half-way has not asked for the rest, and handing back a
         truncated body would make ``content`` silently disagree with the real
         response (curl_cffi's queue simply ends too).
+
+        The engine's terminate flag is always cleared before returning, even
+        when the transfer had already finished: a flag left set makes the
+        *next* request on the same session fail with "terminated".
         """
         if self._closed:
             return
         self._closed = True
-        if abort and self._error is None and not self._pending and self._chunks.empty():
-            # Body not fully read yet: say so, so `content` is not silently
-            # truncated. A body that did complete is left alone.
-            self._finished = getattr(self, "_finished", False)
-        if abort:
-            self._dropped = _StreamDropped()
         thread = self._thread
-        if abort and thread is not None and thread.is_alive():
-            # `rci_client_terminate` makes the in-flight call return early; the
-            # session clears it on its next request, so the handle is reusable.
+        running = thread is not None and thread.is_alive()
+        if abort and running:
             try:
                 self._session._handle.terminate()
             except Exception:  # noqa: BLE001 - best effort on the way out
                 pass
         if thread is not None:
             thread.join(timeout=5)
-        live = getattr(self._session, "_live_streams", None)
-        if live is not None:
-            live.discard(self)
-        if abort and thread is not None and not thread.is_alive():
+        if abort:
+            # Whatever the race, a terminate meant for this transfer must not
+            # outlive it. Only set it when it may have travelled.
             try:
                 self._session._handle.reset_terminate()
             except Exception:  # noqa: BLE001
                 pass
+        if abort and running:
+            # Only a transfer that was actually cut short lost its body; one
+            # that had already finished stays readable.
+            self._dropped = _StreamDropped()
+        live = getattr(self._session, "_live_streams", None)
+        if live is not None:
+            live.discard(self)

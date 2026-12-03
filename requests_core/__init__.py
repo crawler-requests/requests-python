@@ -594,6 +594,13 @@ class Session:
         self.doh_url = doh_url
         self.pool_max_idle_per_host = pool_max_idle_per_host
         self.stream_buffer_chunks = stream_buffer_chunks
+        # curl_cffi keeps these as plain session attributes too, so assigning
+        # one after construction takes effect on the next request (the handle
+        # is rebuilt when they change, via _handle_options).
+        self.cert = cert
+        self.extra_fp = extra_fp
+        self.interface = interface
+        self.http_version = http_version
         self.default_headers = default_headers
         self.default_encoding = default_encoding
         self.curl_options = dict(curl_options or {})
@@ -661,7 +668,26 @@ class Session:
             options.pop("timeout_ms", None)
             if connect:
                 options["connect_timeout_ms"] = int(connect * 1000)
-        # curl_cffi's knobs the engine also takes as handle settings.
+        # curl_cffi's knobs the engine also takes as handle settings. `cert`,
+        # `interface`, `extra_fp` and `http_version` are re-read here so a
+        # value assigned after construction rebuilds the handle too.
+        interface = getattr(self, "interface", None)
+        if interface is not None:
+            options["interface"] = interface
+        else:
+            options.pop("interface", None)
+        cert = getattr(self, "cert", None)
+        if cert is not None:
+            _cert_option(options, cert)
+        else:
+            options.pop("pkcs12_base64", None)
+            options.pop("pkcs12_password", None)
+        extra_fp = getattr(self, "extra_fp", None)
+        if extra_fp is not None:
+            _extra_fp_options(options, extra_fp)
+        version = getattr(self, "http_version", None)
+        if version is not None and _http_version_option(version)[0] == _HTTP_V1:
+            options["http1_only"] = True
         for name in ("cache", "dns", "doh_url", "pool_max_idle_per_host",
                      "stream_buffer_chunks"):
             value = getattr(self, name, None)
@@ -841,13 +867,12 @@ class Session:
                 # URL's own host:port is what it connects to.
                 from urllib.parse import urlsplit
                 parts = urlsplit(url)
-                self._request_options["http3"] = {"addr": parts.netloc, "path": parts.path or "/"}
-                if not h3:
-                    # `v3` (unlike `v3only`) makes libcurl fall back to h2/h1;
-                    # the engine's per-request options have no fallback switch,
-                    # so say so rather than sending a strict h3 request.
-                    warnings.warn("http_version='v3' falls back to h2/h1 in curl_cffi; the engine's "
-                                  "per-request options only offer strict h3 (use 'v3only')", stacklevel=2)
+                self._request_options["http3"] = {
+                    "addr": parts.netloc, "path": parts.path or "/",
+                    # curl_cffi's `v3` falls back to HTTP/2-or-1.1 when QUIC
+                    # fails; `v3only` (strict) does not.
+                    "fallback": not h3,
+                }
         if proxy is None and proxies is not None:
             proxy = _pick_proxy(proxies, url)
         if proxy is None and self.proxies:

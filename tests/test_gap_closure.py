@@ -674,8 +674,11 @@ def test_stream_max_filesize_stops_at_the_cap(server):
     with rc.Session() as session:
         response = session.post(f"{server.base}/echo", stream=True, body=payload,
                                 max_filesize="1K")
+        # The body is drained on the first `content` read; the cap must have
+        # aborted the transfer by then, whichever chunk boundary it met.
         with pytest.raises(rc.StreamConsumedError, match="max_filesize"):
             _ = response.content
+        assert response.status_code == 200
 
 
 def test_stream_is_true_only_for_the_request_that_asked(server):
@@ -685,3 +688,50 @@ def test_stream_is_true_only_for_the_request_that_asked(server):
         buffered = session.get(f"{server.base}/index.html")
         assert buffered._stream_reader is None
         assert buffered.content == streamed.content
+
+
+def test_http_version_v3_falls_back_when_quic_fails(server):
+    """curl's CURL_HTTP_VERSION_V3: a failed QUIC attempt is not an error."""
+    response = rc.get(f"{server.base}/index.html", http_version="v3")
+    assert response.status_code == 200
+    # The loopback server has no UDP listener, so this is the fallback path.
+    assert response.version_text in ("HTTP/1.1", "HTTP/2.0")
+
+
+def test_http_version_v3only_stays_strict(server):
+    with pytest.raises((rc.ConnectionError, rc.Timeout, rc.RequestException)):
+        rc.get(f"{server.base}/index.html", http_version="v3only", timeout=2)
+
+
+def test_response_request_is_a_request_model(server):
+    response = rc.get(f"{server.base}/echo")
+    assert isinstance(response.request, rc.Request)
+    assert response.request.method == "GET"
+    assert response.request.url.endswith("/echo")
+    assert isinstance(response.request.headers, dict)
+    # An engine reply that carries no sent request leaves it None.
+    assert rc.Response({"status": 200}).request is None
+
+
+def test_the_request_model_matches_curl_cffi_s_names():
+    import inspect as _inspect
+
+    theirs = _inspect.signature(curl.Request.__init__).parameters
+    ours = _inspect.signature(rc.Request.__init__).parameters
+    assert list(theirs) == list(ours)
+    sample = rc.Request("https://x/", {}, "GET")
+    assert {n for n in dir(sample) if not n.startswith("_")} >= {
+        "url", "headers", "method", "body"}
+
+
+@pytest.mark.parametrize("name", ["cert", "extra_fp", "interface", "http_version"])
+def test_session_exposes_curl_cffi_s_constructor_attributes(name):
+    with rc.Session() as session:
+        assert hasattr(session, name)
+        assert getattr(session, name) is None
+
+
+def test_a_session_http_version_takes_effect_after_assignment(server):
+    with rc.Session() as session:
+        session.http_version = "v1"
+        assert session.get(f"{server.base}/index.html").version_text == "HTTP/1.1"

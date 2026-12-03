@@ -129,10 +129,22 @@
       协作式线程池执行（`gevent.get_hub().threadpool.spawn(...).get()` /
       `eventlet.tpool.execute`），调用方 greenlet 不再被阻塞。库没装时退回普通
       调用并发 warning。
-- [~] `http_version="v3"` 的「h3 失败后回落 h2/h1」：引擎的请求级 h3 选项只
-      有严格模式，已发 warning 说明（`v3only` 是真严格模式，可用）。
-- [~] `rci_request_upload`（流式读回调上传）：引擎有，但 curl_cffi 0.15 的
-      `data=` 也只接受 `BytesIO`（一次性读全量），没有对应场景，暂不接。
+- [x] `http_version="v3"` 的「h3 失败后回落 h2/h1」：引擎的 `http3` 请求选项
+      新增 `fallback`（`v3` 传 true，`v3only` 传 false）。QUIC 连不上时 `v3`
+      走普通 HTTP/1.1-或-2 路径，与 curl 的 `CURL_HTTP_VERSION_V3` 一致。
+- [~] `rci_request_upload`（流式读回调上传）：引擎有这条 ABI，但 curl_cffi 0.15
+      没有流式上传参数（`data=` 的类型只到 `BytesIO`，一次性读全量；`content=`
+      不存在），所以没有 Python 用法可对齐。`api_audit.py` 把它记作 INTERNAL
+      并写明原因，而不是假装有路由。
+
+## 实例 / 类属性面
+
+- [x] `Response.request`：引擎返回实际发送的请求，包成 curl_cffi 的 `Request`
+      （`url`/`headers`/`method`/`body`，构造参数全必填，同名同序）。
+- [x] `Session` 暴露 `cert`/`extra_fp`/`interface`/`http_version` 四个构造属性，
+      且构造后赋值会重建 handle 生效（`http_version="v1"` 立即强制 HTTP/1.1）。
+- 剩余差异只在私有属性（`_closed`、`_thread`、`queue`、`stream_task` 等），
+  没有对等语义。
 
 ## 验证
 

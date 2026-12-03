@@ -118,6 +118,7 @@ curl 的 `CURLOPT_SSLCERT`/`CURLOPT_SSLKEY`。
   （`multi_items()`、`get_list()`、`raw` 为 `[(bytes, bytes)]`）。
 - `CurlOpt`、`CurlInfo`、`CurlECode`、`CurlHttpVersion`、`CurlSslVersion`、
   `CurlFollow`、`CurlMOpt` 以 libcurl 的数值导出。
+- `http_version="v3"` 在 QUIC 失败时回落到 HTTP/2-或-1.1，`"v3only"` 是严格模式。
 - `curl_options={CurlOpt.USERAGENT: ...}`、`debug=True`（trace 打到 stderr）、
   `curl_infos=[CurlInfo.RESPONSE_CODE]`（填充 `Response.infos`）、`cache=`、
   `dns=`、`doh_url=`、`perk=` 都直通引擎；`AsyncSession` 每个请求跑在引擎

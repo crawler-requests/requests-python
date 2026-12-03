@@ -32,6 +32,9 @@ from requests_core import _contract, _ffi  # noqa: E402
 #   ownership release for every `char *` this layer reads.
 INTERNAL = {
     "rci_client_new": "Library.get / tests (new_with_options is the public path)",
+    # curl_cffi 0.15 has no streaming-upload argument (`data=` stops at
+    # BytesIO, which is read whole), so there is no Python call for this yet.
+    "rci_request_upload": "no curl_cffi surface; a file object is read whole, like data=BytesIO",
     "rci_get": "Library.get (one-shot helper)",
     "rci_last_error": "Handle construction error path",
     "rci_string_free": "every `char *` read; ownership release",
@@ -52,8 +55,7 @@ ROUTES = {
                  "rci_websocket_recv", "rci_websocket_close",
                  "rci_request_with_options", "rci_client_cookies", "rci_client_options",
                  "rci_client_terminate", "rci_client_reset_terminate",
-                 "rci_request_start", "rci_request_poll", "rci_request_job_free",
-                 "rci_request_upload"],
+                 "rci_request_start", "rci_request_poll", "rci_request_job_free"],
     "Response": ["(pure Python, decodes a response JSON)"],
 }
 
