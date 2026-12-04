@@ -909,3 +909,30 @@ def test_the_default_accept_encoding_replaces_the_preset_s(server):
     assert echo["accept-encoding"] == "gzip, deflate, br"
     echo = rc.get(f"{server.base}/echo", accept_encoding="gzip").json()["headers"]
     assert echo["accept-encoding"] == "gzip"
+
+
+def test_cookies_are_listed_in_libcurl_s_order(server):
+    """libcurl's jar is last-in first-out, so the header is reversed."""
+    echo = rc.get(f"{server.base}/echo", cookies={"a": "1", "b": "2", "c": "3"}).json()
+    assert echo["headers"]["cookie"] == "c=3; b=2; a=1"
+
+
+def test_accept_encoding_follows_the_preset_rules(server):
+    """curl_cffi: preset's own value when impersonate= (without dh=False);
+    the function default otherwise."""
+    echo = rc.get(f"{server.base}/echo").json()["headers"]
+    assert echo["accept-encoding"] == "gzip, deflate, br"
+    echo = rc.get(f"{server.base}/echo", impersonate="chrome146").json()["headers"]
+    assert echo["accept-encoding"] == "gzip, deflate, br, zstd"
+    echo = rc.get(f"{server.base}/echo", impersonate="chrome146", default_headers=False).json()["headers"]
+    assert echo["accept-encoding"] == "gzip, deflate, br"
+
+
+def test_a_local_file_part_gets_a_guessed_content_type(tmp_path, server):
+    target = tmp_path / "note.txt"
+    target.write_bytes(b"hello")
+    form = rc.CurlMime()
+    form.addpart("f", local_path=str(target))
+    body = rc.post(f"{server.base}/echo", multipart=form).json()["body"]
+    assert "Content-Type: text/plain" in body
+    assert 'filename="note.txt"' in body

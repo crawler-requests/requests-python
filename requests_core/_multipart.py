@@ -31,6 +31,13 @@ class CurlMime:
                 raise FileNotFoundError(f"File not found at {path}")
             payload = path.read_bytes()
             filename = filename or path.name
+            if content_type is None:
+                # libcurl guesses the part's type from the file name, so a
+                # `.txt` upload says `text/plain`; we do the same instead of
+                # defaulting every file to application/octet-stream.
+                import mimetypes
+
+                content_type = mimetypes.guess_type(filename)[0]
         else:
             payload = data if data is not None else b""
             if not isinstance(payload, bytes):

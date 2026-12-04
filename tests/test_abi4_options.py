@@ -121,7 +121,9 @@ def test_ja3_builds_a_record_and_registers_it():
 
 def test_default_headers_false_drops_the_preset_headers(server):
     echo = rc.get(f"{server.base}/echo", default_headers=False).json()["headers"]
-    assert sorted(echo) == ["host"]
+    # The preset's header set is gone; Accept-Encoding still comes from
+    # CURLOPT_ACCEPT_ENCODING, which curl_cffi sets independently.
+    assert sorted(echo) == ["accept-encoding", "host"]
 
 
 def test_impersonate_no_flag_drops_the_preset_headers(server):

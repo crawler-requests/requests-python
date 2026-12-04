@@ -48,7 +48,8 @@ def test_encode_basic_auth():
 
 
 def test_encode_cookie_header_from_mapping():
-    assert encode_cookie_header({"a": "1", "b": "2"}) == "a=1; b=2"
+    # libcurl's jar reads cookies last-in first-out, so the header is reversed.
+    assert encode_cookie_header({"a": "1", "b": "2"}) == "b=2; a=1"
 
 
 def test_form_data_over_the_wire(server):
@@ -74,7 +75,8 @@ def test_auth_header_is_attached(server):
 
 def test_cookies_kwarg_builds_cookie_header(server):
     r = rc.get(f"{server.base}/echo", cookies={"sid": "abc", "theme": "dark"})
-    assert r.json()["headers"]["cookie"] == "sid=abc; theme=dark"
+    # Most recently added first, as libcurl's jar reads them back.
+    assert r.json()["headers"]["cookie"] == "theme=dark; sid=abc"
 
 
 def test_files_kwarg_builds_a_multipart_body(server):

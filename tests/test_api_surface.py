@@ -408,7 +408,7 @@ def test_session_cookie_jar_sends_supplied_cookies(server):
 def test_per_request_cookie_overrides_the_jar(server):
     with rc.Session(cookies={"a": "1", "b": "2"}) as session:
         echo = session.get(f"{server.base}/echo", cookies={"a": "override"}).json()["headers"]
-        assert echo["cookie"] == "a=override; b=2"
+        assert echo["cookie"] == "b=2; a=override"
 
 
 def test_no_cookie_header_without_cookies(server):

@@ -7,6 +7,7 @@ the ABI only needs a body and a content-type. Splitting the code out keeps
 from __future__ import annotations
 
 import base64
+import mimetypes
 import os
 import secrets
 from typing import Any, Mapping, Sequence
@@ -64,9 +65,12 @@ def encode_multipart(fields: Any, boundary_kind: str = "webkit",
     for name, value in pairs:
         out += b"--" + boundary.encode() + b"\r\n"
         if _is_file_part(value):
-            filename, content = _unwrap_file_part(value)
+            filename, content, declared_type = _unwrap_file_part(value)
             out += f'Content-Disposition: form-data; name="{name}"; filename="{filename}"\r\n'.encode()
-            out += b"Content-Type: application/octet-stream\r\n\r\n"
+            # A part's own type wins; otherwise guess from the file name the
+            # way libcurl does, and only fall back to octet-stream after that.
+            content_type = declared_type or mimetypes.guess_type(str(filename))[0] or "application/octet-stream"
+            out += f"Content-Type: {content_type}\r\n\r\n".encode()
             out += content if isinstance(content, bytes) else content.read()
             out += b"\r\n"
         elif hasattr(value, "read"):  # a bare file-like object
@@ -86,8 +90,9 @@ def _is_file_part(value: Any) -> bool:
     return isinstance(value, tuple) and len(value) in (2, 3) and isinstance(value[0], str)
 
 
-def _unwrap_file_part(value: tuple) -> tuple[str, Any]:
-    return value[0], value[1]
+def _unwrap_file_part(value: tuple) -> tuple[str, Any, str | None]:
+    """``(filename, content[, content_type])``; the type may be absent."""
+    return value[0], value[1], (value[2] if len(value) > 2 else None)
 
 
 def _as_bytes(value: Any) -> bytes:
@@ -104,14 +109,22 @@ def encode_basic_auth(user: str, password: str | None = None) -> str:
 
 
 def encode_cookie_header(cookies: Any) -> str:
-    """A ``Cookie: a=1; b=2`` value from a dict or requests-style jar."""
+    """The ``Cookie`` header value from a dict or requests-style jar.
+
+    libcurl installs cookies one at a time and its jar reads them back last-in
+    first-out, so curl_cffi's header lists the most recently added cookie
+    first: ``{"a": 1, "b": 2, "c": 3}`` goes out as ``c=3; b=2; a=1``. Sending
+    the map's own order instead would put a different byte sequence on the
+    wire, which a fingerprint can see.
+    """
     if cookies is None:
         return ""
     if isinstance(cookies, Mapping):
-        return "; ".join(f"{name}={value}" for name, value in cookies.items())
-    try:
-        # requests.CookieJar / Cookie objects expose get_dict() or items().
-        items = cookies.items()
-    except AttributeError:
-        items = cookies
-    return "; ".join(f"{name}={value}" for name, value in items)
+        items = list(cookies.items())
+    else:
+        try:
+            # requests.CookieJar / Cookie objects expose get_dict() or items().
+            items = list(cookies.items())
+        except AttributeError:
+            items = list(cookies)
+    return "; ".join(f"{name}={value}" for name, value in reversed(items))

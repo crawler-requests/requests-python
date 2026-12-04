@@ -113,7 +113,7 @@ def test_cookies_container_round_trip(server):
     jar.set("b", "2", domain="127.0.0.1", secure=True)
     with rc.Session(cookies=jar) as session:
         echo = session.get(f"{server.base}/echo").json()["headers"]
-    assert echo["cookie"] == "a=1; b=2"
+    assert echo["cookie"] == "b=2; a=1"
     assert jar.attributes("b")["Secure"] is True
 
 

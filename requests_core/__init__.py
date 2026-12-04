@@ -831,7 +831,8 @@ class Session:
             retry_policy = _retry_strategy(retry_policy)
         attempts = retry_policy.count
         headers = self._parity_headers(headers, referer, accept_encoding, discard_cookies,
-                                       impersonated=impersonate or self.impersonate)
+                                       impersonated=impersonate or self.impersonate,
+                                       default_headers=default_headers)
         if multipart is not None:
             if files is not None or data is not None or json is not None:
                 raise ValueError(
@@ -1256,12 +1257,12 @@ class Session:
             temp.close()
 
     def _parity_headers(self, headers, referer, accept_encoding, discard_cookies,
-                        impersonated: str | None = None):
+                        impersonated: str | None = None, default_headers: bool = True):
         """curl_cffi's per-request header knobs, folded into the header map."""
         headers = dict(headers or {})
         if referer is not None:
             headers["referer"] = referer
-        if impersonated is not None:
+        if impersonated is not None and default_headers:
             # A preset's own header wins: curl_cffi calls `impersonate()` after
             # CURLOPT_ACCEPT_ENCODING, so even an explicit accept_encoding=
             # does not change it (verified against curl_cffi). Nothing is sent
