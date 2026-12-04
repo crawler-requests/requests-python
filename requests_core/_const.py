@@ -578,3 +578,14 @@ class CurlECode(IntEnum):
     UNRECOVERABLE_POLL = 99
     TOO_LARGE = 100
     ECH_REQUIRED = 101
+
+
+from ._websockets import CurlWsFlag  # noqa: E402  (curl_cffi's const module carries it)
+
+
+class CurlIpResolve(IntEnum):
+    """``CURL_IPRESOLVE``: which address family a lookup may use."""
+
+    WHATEVER = 0
+    V4 = 1
+    V6 = 2

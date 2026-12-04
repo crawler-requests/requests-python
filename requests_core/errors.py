@@ -1,6 +1,5 @@
-"""`requests_core.errors`: alias of `exceptions` (curl_cffi has both)."""
-from . import exceptions as _source
+"""`requests_core.errors`: curl_cffi's compatibility error names."""
+from ._exceptions import CookieConflict, CurlError, SessionClosed
+from ._exceptions import RequestException as RequestsError
 
-__all__ = [name for name in dir(_source) if name[0].isupper()]
-
-globals().update({name: getattr(_source, name) for name in __all__})
+__all__ = ["CurlError", "RequestsError", "CookieConflict", "SessionClosed"]

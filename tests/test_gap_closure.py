@@ -1042,3 +1042,88 @@ def test_replacing_session_cookies_replaces_the_engine_jar_too(server):
         assert {c["name"] for c in session.cookie_jar()} == {"fresh"}
         echo = session.get(f"{server.base}/echo").json()["headers"]
         assert "sid" not in (echo.get("cookie") or "")
+
+
+def test_low_level_objects_curl_cffi_exports():
+    """`Curl`, `AsyncCurl`, `ffi` and `CurlError` exist at package level."""
+    assert rc.CurlError is not None
+    assert issubclass(rc.CurlError, OSError)
+    assert issubclass(rc.RequestException, rc.CurlError)
+    assert isinstance(rc.ffi, object) and hasattr(rc.ffi, "new")
+    assert rc.AsyncCurl is not None
+    with rc.Session() as session:
+        assert isinstance(session.curl, rc.Curl)
+
+
+def test_every_exception_descends_from_oserror(server):
+    from requests_core import _exceptions
+
+    for name in dir(_exceptions):
+        value = getattr(_exceptions, name)
+        if isinstance(value, type) and issubclass(value, _exceptions.RequestException):
+            assert issubclass(value, OSError), name
+
+
+def test_every_curl_cffi_symbol_exists_at_every_level():
+    """The whole public surface, module by module: curl_cffi exports a name ->
+    this package has it (typing/stdlib re-exports excluded)."""
+    import importlib
+    import typing
+
+    noise = set(dir(typing)) | {
+        "annotations", "os", "sys", "time", "queue", "re", "json", "asyncio",
+        "threading", "io", "struct", "warnings", "dataclasses", "enum", "functools",
+        "random", "select", "urlparse", "partial", "final", "abstractmethod",
+        "BytesIO", "ThreadPoolExecutor", "timedelta", "suppress", "contextmanager",
+        "asynccontextmanager", "dataclass", "Future", "IntEnum", "Enum", "R",
+        "dumps", "uniform", "field", "loads", "argparse", "SimpleCookie", "Path",
+        "Any", "Callable",
+    }
+    pairs = [
+        ("curl_cffi", "requests_core"), ("curl_cffi.requests", "requests_core"),
+        ("curl_cffi.curl", "requests_core.curl"), ("curl_cffi.const", "requests_core._const"),
+        ("curl_cffi.requests.session", "requests_core.session"),
+        ("curl_cffi.requests.cookies", "requests_core.cookies"),
+        ("curl_cffi.requests.headers", "requests_core.headers"),
+        ("curl_cffi.requests.models", "requests_core.models"),
+        ("curl_cffi.requests.utils", "requests_core.utils"),
+        ("curl_cffi.requests.exceptions", "requests_core.exceptions"),
+        ("curl_cffi.requests.errors", "requests_core.errors"),
+        ("curl_cffi.requests.websockets", "requests_core.websockets"),
+        ("curl_cffi.requests.impersonate", "requests_core.impersonate"),
+        ("curl_cffi.cli", "requests_core.cli"), ("curl_cffi.utils", "requests_core.utils"),
+    ]
+    problems = []
+    for theirs_name, ours_name in pairs:
+        theirs = importlib.import_module(theirs_name)
+        ours = importlib.import_module(ours_name)
+        for name in {n for n in dir(theirs) if not n.startswith("_") and n not in noise}:
+            if inspect.ismodule(getattr(theirs, name, None)):
+                continue
+            if not hasattr(ours, name):
+                problems.append(f"{theirs_name}.{name}")
+    assert problems == [], problems
+
+
+def test_every_curl_cffi_method_and_parameter_exists():
+    """No method is missing and no parameter curl_cffi declares is absent."""
+    problems = []
+    for cls_name in ("Session", "AsyncSession", "WebSocket", "AsyncWebSocket",
+                     "Cookies", "Headers", "Response"):
+        theirs = getattr(curl, cls_name)
+        ours = getattr(rc, cls_name)
+        for method in (m for m in dir(theirs) if not m.startswith("_")):
+            if not hasattr(ours, method):
+                problems.append(f"{cls_name}.{method} missing")
+                continue
+            their_fn, our_fn = getattr(theirs, method), getattr(ours, method)
+            if not (callable(their_fn) and callable(our_fn)):
+                continue
+            try:
+                lost = [n for n in inspect.signature(their_fn).parameters
+                        if n not in inspect.signature(our_fn).parameters]
+            except (ValueError, TypeError):
+                continue
+            if lost:
+                problems.append(f"{cls_name}.{method} lost {lost}")
+    assert problems == [], problems

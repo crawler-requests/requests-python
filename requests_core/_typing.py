@@ -39,6 +39,42 @@ BrowserTypeLiteral = Literal[
 live list, which is a superset (fingerprint-library records included)."""
 HttpMethod = Literal["GET", "POST", "PUT", "DELETE", "OPTIONS", "HEAD", "TRACE", "PATCH", "QUERY"]
 
+HttpVersionLiteral = Literal["v1", "v2", "v2tls", "v2_prior_knowledge", "v3", "v3only"]
+"""curl_cffi's ``http_version`` literals (plus the enum's integer members)."""
+
+RetryBackoff = Literal["linear", "exponential"]
+"""curl_cffi's ``RetryStrategy.backoff``."""
+
+NotSetType = Any
+"""The type of the ``NOT_SET`` sentinel."""
+ExtraFpDict = dict
+"""The dict shape ``extra_fp=`` also accepts."""
+
+StreamRequestParams = dict
+"""The request-level parameters ``stream()`` takes (a TypedDict in curl_cffi)."""
+
+# curl_cffi's default preset per family (the newest it ships).
+DEFAULT_CHROME = "chrome146"
+DEFAULT_EDGE = "edge101"
+DEFAULT_FIREFOX = "firefox147"
+DEFAULT_SAFARI = "safari2601"
+DEFAULT_SAFARI_IOS = "safari260_ios"
+DEFAULT_SAFARI_BETA = "safari2601"
+DEFAULT_SAFARI_IOS_BETA = "safari260_ios"
+DEFAULT_CHROME_ANDROID = "chrome131_android"
+DEFAULT_TOR = "tor145"
+
+TLS_VERSION_MAP = {0x0301: "TLSv1.0", 0x0302: "TLSv1.1", 0x0303: "TLSv1.2", 0x0304: "TLSv1.3"}
+TLS_CIPHER_NAME_MAP: dict[int, str] = {}
+TLS_EC_CURVES_MAP = {23: "P-256", 24: "P-384", 25: "P-521", 29: "X25519",
+                     4588: "X25519MLKEM768"}
+TLS_EXTENSION_NAME_MAP: dict[int, str] = {
+    0: "server_name", 5: "status_request", 10: "supported_groups",
+    11: "ec_point_formats", 13: "signature_algorithms", 16: "application_layer_protocol_negotiation",
+    23: "extended_master_secret", 27: "compress_certificate", 35: "session_ticket",
+    43: "supported_versions", 45: "psk_key_exchange_modes", 51: "key_share",
+    65037: "application_settings", 65281: "renegotiation_info"}
+
 
 class BrowserType(str, Enum):
     """curl_cffi's deprecated ``BrowserType`` enum: ``BrowserType.chrome`` etc."""

@@ -107,6 +107,7 @@ class AsyncWebSocket:
         # second is absent is the socket itself.
         self._socket = curl if curl is not None else session
         self.session = session if curl is not None else None
+        self.ws_retry = ws_retry
         self.autoclose = autoclose
         self.debug = debug
         self.recv_queue_size = recv_queue_size
@@ -209,3 +210,76 @@ class AsyncWebSocket:
 
     async def close(self, code: int = 1000, message: str = "", timeout: Any = None) -> None:
         await self._off(self._socket.close, code, message)
+
+
+# -- names curl_cffi's requests.websockets module also exposes ----------------
+from typing import Literal  # noqa: E402
+
+CURL_SOCKET_BAD = -1
+EventTypeLiteral = Literal["open", "close", "data", "message", "error"]
+
+
+class BaseWebSocket:
+    """curl_cffi's shared socket base: the close/state attributes both concrete
+    sockets carry. It is a plain mixin here (the engine has one socket kind)."""
+
+    autoclose: bool = True
+    debug: bool = False
+
+    @property
+    def closed(self) -> bool:
+        return getattr(self, "_closed", False)
+
+    @property
+    def close_code(self) -> Any:
+        return getattr(self, "_close_code", None)
+
+    @property
+    def close_reason(self) -> Any:
+        return getattr(self, "_close_reason", None)
+
+    @property
+    def curl(self) -> Any:
+        return getattr(self, "_handle", None)
+
+    def terminate(self) -> None:
+        close = getattr(self, "close", None)
+        if callable(close):
+            close()
+
+
+class AsyncWebSocketContext:
+    """curl_cffi's awaitable wrapper for ``AsyncSession.ws_connect``."""
+
+    def __init__(self, coro: Any) -> None:
+        self._coro = coro
+
+    def __await__(self) -> Any:
+        return self._coro.__await__()
+
+    async def __aenter__(self) -> Any:
+        return await self._coro
+
+    async def __aexit__(self, *_exc: Any) -> None:
+        socket = await self._coro
+        close = getattr(socket, "close", None)
+        if callable(close):
+            result = close()
+            import asyncio
+
+            if asyncio.iscoroutine(result):
+                await result
+
+
+def get_selector() -> Any:
+    """curl_cffi's default-selector helper; the engine has its own runtime."""
+    import selectors
+
+    return selectors.DefaultSelector()
+
+from json import dumps as json_dumps  # noqa: E402
+from json import loads as json_loads  # noqa: E402
+from functools import partial as _partial  # noqa: E402
+
+dumps_partial = _partial(json_dumps, separators=(",", ":"))
+

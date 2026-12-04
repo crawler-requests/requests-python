@@ -32,13 +32,15 @@ from typing import TYPE_CHECKING, Any, Iterable, Mapping, Sequence
 from . import _exceptions as exceptions
 from . import _exceptions as errors
 from . import _cookies
-from ._cookies import Cookies
+from ._cookies import Cookies, CurlMorsel
 from ._encode import (curl_style_boundary, encode_basic_auth, encode_cookie_header,
                       encode_form, encode_multipart)
 from ._fingerprints import ExtraFingerprints, RetryStrategy
 from ._structures import Headers
 from ._exceptions import (CertificateVerifyError, ChunkedEncodingError, ConnectTimeout,
-                          ConnectionError, ContentDecodingError, CookieConflict, DNSError, HTTPError,
+                          CurlCffiWarning,
+                          ConnectionError, ContentDecodingError, CookieConflict, CurlError,
+                          DNSError, HTTPError,
                           ImpersonateError, IncompleteRead, InvalidHeader, InvalidJSONError,
                           InvalidSchema, InvalidURL, JSONDecodeError, MissingSchema, ProxyError,
                           ReadTimeout, RequestException, RequestsWarning, RetryError, SSLError,
@@ -46,13 +48,23 @@ from ._exceptions import (CertificateVerifyError, ChunkedEncodingError, ConnectT
                           TooManyRedirects, UnrewindableBodyError, URLRequired)
 from ._multipart import CurlMime
 from ._ffi import ABI_VERSION, Handle, Library, RciError, default_library, find_library
+from ._curl_compat import AsyncCurl, Curl, ffi
 from ._response import HTTPStatusError, Response, ResponseError, _cookies_view
 from ._stream_reader import ResponseStream
 
+__version__ = "0.1.0"
+"""The package version (curl_cffi exposes ``__version__`` at package level)."""
+
 __all__ = [
+    "__version__",
     "ABI_VERSION",
     "NOT_SET",
     "RciError",
+    "CurlError",
+    "CurlCffiWarning",
+    "Curl",
+    "AsyncCurl",
+    "ffi",
     "RequestException",
     "HTTPError",
     "Timeout",
@@ -108,12 +120,19 @@ RequestError = RciError
 RequestsError = RequestException
 
 # -- names curl_cffi's module exposes ----------------------------------------
-from ._websockets import (AsyncWebSocket, CurlWsFlag, WebSocketClosed, WebSocketError,  # noqa: E402
+from ._websockets import (AsyncWebSocket, AsyncWebSocketContext, CurlWsFlag,  # noqa: E402
+                          WebSocketClosed, WebSocketError,
                           WebSocketRetryStrategy, WebSocketTimeout, WsCloseCode)
 from . import _typing as utils  # noqa: E402
-from ._typing import (BrowserType, BrowserTypeLiteral, CookieTypes, HeaderTypes,  # noqa: E402
-                      HttpMethod, Optional, ProxySpec, Request, RequestParams,
-                      SessionRequestParams, ThreadType, TypedDict, Unpack)
+BaseSessionParams = dict
+from ._typing import (DEFAULT_CHROME, DEFAULT_CHROME_ANDROID, DEFAULT_EDGE,  # noqa: E402
+                      DEFAULT_FIREFOX, DEFAULT_SAFARI, DEFAULT_SAFARI_BETA,
+                      DEFAULT_SAFARI_IOS, DEFAULT_SAFARI_IOS_BETA, DEFAULT_TOR,
+                      BrowserType, BrowserTypeLiteral, CookieTypes, HeaderTypes,
+                      HttpMethod, HttpVersionLiteral, Optional, ProxySpec, Request,
+                      RequestParams, RetryBackoff, NotSetType, ExtraFpDict,
+                      SessionRequestParams, StreamRequestParams, ThreadType,
+                      TypedDict, Unpack)
 
 
 def version() -> int:
@@ -392,7 +411,39 @@ NOT_SET = _NotSet()
 utils.NOT_SET = NOT_SET
 
 
-class Session:
+class BaseSession:
+    """curl_cffi's shared base for `Session`/`AsyncSession`.
+
+    It holds the per-session parameters (headers, cookies, timeout, proxy, …)
+    that both concrete classes serve. This package's parameters live on
+    :class:`Session`, so this base carries the names a caller introspects.
+    """
+
+    proxy: Any = None
+    max_redirects: Any = None
+    base_url: Any = None
+    timeout: Any = 30
+    trust_env: bool = True
+    allow_redirects: bool = True
+    retry: Any = 0
+    impersonate: Any = None
+    ja3: Any = None
+    akamai: Any = None
+    perk: Any = None
+    extra_fp: Any = None
+    default_headers: bool = True
+    default_encoding: Any = "utf-8"
+    curl_options: Any = None
+    curl_infos: Any = None
+    http_version: Any = None
+    debug: bool = False
+    interface: Any = None
+    cert: Any = None
+    discard_cookies: bool = False
+    raise_for_status: bool = False
+
+
+class Session(BaseSession):
     """A client handle for one profile, reusing connections and cookies.
 
     ``session.cookies`` is the per-session cookie jar, the same attribute
@@ -1585,9 +1636,13 @@ class Session:
 
     # -- lifecycle ----------------------------------------------------------
     @property
-    def curl(self) -> "Handle":
-        """The native handle this session drives (curl_cffi's ``session.curl``)."""
-        return self._handle
+    def curl(self) -> "Curl":
+        """The handle as curl_cffi's ``Curl`` object (``session.curl``)."""
+        existing = getattr(self, "_curl_view", None)
+        if existing is None or getattr(existing, "_handle", None) is not self._handle:
+            existing = Curl(handle=self._handle)
+            self._curl_view = existing
+        return existing
 
     @property
     def executor(self) -> Any:
@@ -2869,3 +2924,48 @@ from . import models as models            # noqa: E402,F401
 from . import session as session          # noqa: E402,F401
 from . import utils as utils              # noqa: E402,F401
 from . import websockets as websockets    # noqa: E402,F401
+from . import cli as cli                  # noqa: E402,F401
+from . import curl as curl                # noqa: E402,F401
+
+
+# ---------------------------------------------------------------------------
+# curl_cffi's submodules re-export its top-level names
+# ---------------------------------------------------------------------------
+# Its `requests.session`, `.websockets` and `.utils` modules also carry the
+# names a caller may import from them (`Curl`, `CurlECode`, `NOT_SET`, the
+# warning class, ...). They are bound here, after the package is fully built,
+# so a submodule import and a package import see the same objects.
+_websockets_module = __import__(__name__ + ".websockets", fromlist=["_"])
+
+
+def _reexport_submodule(module: Any, names: Any) -> None:
+    for _name in names:
+        if hasattr(module, _name):
+            continue
+        if _name in globals():
+            setattr(module, _name, globals()[_name])
+        elif hasattr(utils, _name):
+            setattr(module, _name, getattr(utils, _name))
+
+
+_reexport_submodule(session, [
+    "AsyncCurl", "AsyncWebSocket", "AsyncWebSocketContext", "BaseSessionParams",
+    "CurlMorsel",
+    "CurlCffiWarning", "CurlMorsel", "Curl", "CurlError", "CurlECode", "CurlFollow",
+    "CurlHttpVersion", "CurlInfo", "CurlOpt", "CurlSslVersion", "CurlMime",
+    "NOT_SET", "NotSetType", "Response", "SessionClosed", "Timeout", "WebSocket",
+    "set_curl_options", "dumps_partial", "json_dumps", "json_loads", "get_selector",
+    "BaseWebSocket", "EventTypeLiteral", "CURL_SOCKET_BAD",
+])
+_reexport_submodule(_websockets_module, [
+    "AsyncWebSocketContext", "BaseWebSocket", "CURL_SOCKET_BAD", "Curl", "CurlCffiWarning",
+    "CurlECode", "CurlError", "CurlFollow", "CurlInfo", "CurlOpt", "EventTypeLiteral",
+    "NOT_SET", "NotSetType", "Response", "SessionClosed", "Timeout", "WebSocket",
+    "dumps_partial", "json_dumps", "json_loads", "get_selector", "set_curl_options",
+])
+_reexport_submodule(utils, ["Cookies", "CurlCffiWarning", "CurlFollow", "CurlHttpVersion",
+                            "CurlMime", "CurlOpt", "CurlSslVersion", "ExtraFingerprints",
+                            "Headers", "ImpersonateError", "InvalidURL", "NotSetType",
+                            "Request"])
+_reexport_submodule(cookies, ["CurlCffiWarning"])
+_reexport_submodule(impersonate, ["CurlCffiWarning", "CurlOpt", "CurlSslVersion"])

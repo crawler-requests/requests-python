@@ -180,6 +180,14 @@ class CaseInsensitiveDict(MutableMapping):
         except KeyError:
             return default
 
+    def update(self, headers: Any = None) -> None:  # type: ignore[override]
+        """Merge ``headers`` (a mapping or pairs) into this store."""
+        if headers is None:
+            return
+        pairs = headers.items() if hasattr(headers, "items") else headers
+        for name, value in pairs:
+            self[name] = value
+
     def __setitem__(self, key: str, value: Any) -> None:
         """Replace every entry of that name with the one new value.
 

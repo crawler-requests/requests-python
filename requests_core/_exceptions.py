@@ -7,13 +7,27 @@ curl_cffi exports ``RequestException``, ``HTTPError``, ``Timeout``,
 migrating from curl_cffi catches those names, so they are provided here and
 raised where the matching condition is known instead of one generic error.
 """
+from typing import Any
 
 
-class RciError(RuntimeError):
+class CurlError(OSError):
+    """curl_cffi's ``CurlError``: the base every request error descends from.
+
+    It subclasses ``OSError`` in curl_cffi as well, so a caller that catches
+    ``OSError`` around an HTTP call keeps working here.
+    """
+
+    def __init__(self, message: str = "", code: Any = 0, *args: Any, **kwargs: Any) -> None:
+        super().__init__(message, *args, **kwargs)
+        self.code = code
+
+
+class RciError(CurlError):
     """An operation the C ABI reported as ``{"error": "..."}``.
 
     The package's original error name; the typed errors below subclass it so
-    ``except RciError`` still catches everything the engine reported.
+    ``except RciError`` still catches everything the engine reported. It is
+    also a :class:`CurlError`, which is how curl_cffi's errors are rooted.
     """
 
 
@@ -146,11 +160,16 @@ class RequestsWarning(Warning):
     """Base class for the warnings this package emits."""
 
 
-class CurlError(RequestException):
-    """A low-level engine error (curl_cffi's ``CurlError`` name)."""
+class CurlCffiWarning(RequestsWarning):
+    """curl_cffi's warning class (subclasses its ``RequestsWarning``)."""
 
 
-class InterfaceError(CurlError):
+class EngineError(RequestException):
+    """A low-level engine error (`CurlError` is curl_cffi's *base* class, so
+    the "engine reported something" name lives here instead)."""
+
+
+class InterfaceError(EngineError):
     """The outbound interface could not be bound."""
 
 

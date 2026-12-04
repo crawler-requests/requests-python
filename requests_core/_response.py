@@ -32,6 +32,7 @@ class Request:
 
 
 _CHARSET = re.compile("charset=(?P<cs>[^;]+)", re.IGNORECASE)
+CHARSET_RE = _CHARSET
 
 # curl_cffi reports curl's CURL_HTTP_VERSION number (HTTP/2 -> 3, HTTP/3 -> 30);
 # this package keeps the engine's printable form in `version_text`.
@@ -344,12 +345,12 @@ class Response:
         """
         return _split_lines(self.iter_content(chunk_size, decode_unicode), delimiter, decode_unicode)
 
-    def json(self, **kwargs: Any) -> Any:
+    def json(self, **kw: Any) -> Any:
         """Parse the body as JSON; a bad body raises :class:`JSONDecodeError`."""
         from ._exceptions import JSONDecodeError
 
         try:
-            return _json.loads(self.text, **kwargs)
+            return _json.loads(self.text, **kw)
         except _json.JSONDecodeError as error:
             raise JSONDecodeError(str(error)) from error
 
