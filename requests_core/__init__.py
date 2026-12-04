@@ -2499,26 +2499,31 @@ class AsyncSession:
     def loop(self) -> Any:
         return self._loop
 
-    async def request(self, method: str, url: str, *, headers: Any = None,
-                      body: Any = None, json: Any = None, data: Any = None,
-                      files: Any = None, params: Any = None, cookies: Any = None,
-                      auth: Any = None, allow_redirects: Any = None,
-                      retry: Any = None, raise_for_status: Any = None,
-                      timeout: Any = NOT_SET, stream: Any = None,
-                      max_filesize: Any = None, referer: Any = None,
+    async def request(self, method: str, url: str,
+                      params: Any = None, data: Any = None, json: Any = None,
+                      headers: Any = None, cookies: Any = None, files: Any = None,
+                      auth: Any = None, timeout: Any = NOT_SET,
+                      allow_redirects: Any = None, max_redirects: Any = None,
+                      proxies: Any = None, proxy: Any = None, proxy_auth: Any = None,
+                      verify: Any = None, referer: Any = None,
                       accept_encoding: Any = "gzip, deflate, br",
-                      default_encoding: Any = "utf-8", discard_cookies: bool = False,
-                      content_callback: Any = None, max_redirects: Any = None,
-                      http_version: Any = None, proxies: Any = None,
-                      proxy: Any = None, proxy_auth: Any = None, verify: Any = None,
-                      impersonate: Any = None, interface: Any = None, cert: Any = None,
-                      ja3: Any = None, default_headers: Any = None, akamai: Any = None,
-                      perk: Any = None, multipart: Any = None, quote: Any = "",
-                      max_recv_speed: Any = 0, http3: Any = None, retries: Any = None,
-                      extra_fp: Any = None, base_url: Any = None,
+                      content_callback: Any = None, impersonate: Any = None,
+                      ja3: Any = None, akamai: Any = None, perk: Any = None,
+                      extra_fp: Any = None, default_headers: Any = None,
+                      default_encoding: Any = "utf-8", quote: Any = "",
+                      http_version: Any = None, interface: Any = None,
+                      cert: Any = None, stream: Any = None,
+                      max_recv_speed: Any = 0, multipart: Any = None,
+                      discard_cookies: bool = False,
+                      *, body: Any = None, retry: Any = None,
+                      raise_for_status: Any = None, max_filesize: Any = None,
+                      http3: Any = None, retries: Any = None,
+                      base_url: Any = None,
                       default_encoding_errors: Any = "replace", dns: Any = None,
                       doh_url: Any = None, cache: Any = None,
                       curl_infos: Any = None, debug: Any = None) -> Response:
+        # curl_cffi declares the first 34 positional-or-keyword; the extras
+        # after `*` are this package's own.
         """The request runs on the engine's own thread (ABI 5).
 
         ``rci_request_start`` hands the work to a worker and the job is polled

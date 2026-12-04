@@ -976,3 +976,20 @@ def test_request_takes_curl_cffi_s_positional_parameters(server):
     # A positional `params` call works, as it does in curl_cffi.
     with rc.Session() as session:
         assert session.request("GET", f"{server.base}/index.html", {"a": "1"}).url.endswith("a=1")
+
+
+def test_async_request_takes_curl_cffi_s_positional_parameters(server):
+    import asyncio
+    import inspect as _inspect
+
+    theirs = _inspect.signature(curl.AsyncSession.request).parameters
+    ours = _inspect.signature(rc.AsyncSession.request).parameters
+    for name in [n for n in theirs if n != "self"]:
+        assert name in ours and ours[name].kind is theirs[name].kind, name
+
+    async def go():
+        async with rc.AsyncSession() as session:
+            response = await session.request("GET", f"{server.base}/index.html", {"a": "1"})
+            assert response.url.endswith("a=1")
+
+    asyncio.run(go())
