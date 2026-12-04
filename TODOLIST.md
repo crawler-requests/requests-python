@@ -30,6 +30,12 @@
 - [x] **异常层次与 curl_cffi 一致**：`RequestException → CurlError → OSError`，
       所以 `except OSError` / `except CurlError` 都能接住请求错误
 
+- [x] **九个 curl 枚举逐项相同**（成员与数值都对）：`CurlOpt`（341 项）、
+      `CurlInfo`（71）、`CurlMOpt`、`CurlFollow`、`CurlHttpVersion`、
+      `CurlSslVersion`、`CurlECode`（102）、`CurlWsFlag`、`CurlIpResolve`
+- [x] utils 的 `requote_uri` / `update_url_params` / `update_header_line` /
+      `peek_queue` / `is_absolute_url` 与本机 curl_cffi 逐例同结果
+
 验证：`tests/test_gap_closure.py::test_every_curl_cffi_symbol_exists_at_every_level`
 与 `::test_every_curl_cffi_method_and_parameter_exists` 把结论固化成断言。
 
