@@ -936,3 +936,16 @@ def test_a_local_file_part_gets_a_guessed_content_type(tmp_path, server):
     body = rc.post(f"{server.base}/echo", multipart=form).json()["body"]
     assert "Content-Type: text/plain" in body
     assert 'filename="note.txt"' in body
+
+
+@pytest.mark.parametrize("kwargs,body", [
+    ({"json": {"a": 1}}, b'{"a":1}'),
+    ({"data": {"a": "1"}}, b"a=1"),
+    ({"body": "raw"}, b"raw"),
+])
+def test_response_request_body_is_the_sent_bytes(server, kwargs, body):
+    assert rc.post(f"{server.base}/echo", **kwargs).request.body == body
+
+
+def test_response_request_body_is_none_without_a_body(server):
+    assert rc.get(f"{server.base}/echo").request.body is None

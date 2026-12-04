@@ -468,8 +468,13 @@ def _request_of(reply: dict[str, Any]) -> "Request | None":
     for pair in sent.get("headers") or []:
         if isinstance(pair, (list, tuple)) and len(pair) == 2:
             headers[str(pair[0])] = pair[1]
+    # The engine reports the body only by size; the caller's own body is
+    # spliced in by `_finish` when it has it.
+    body = reply.get("_request_body")
+    if body is None and sent.get("body") is not None:
+        body = sent["body"].encode() if isinstance(sent["body"], str) else sent["body"]
     return Request(url=str(sent.get("url") or reply.get("url") or ""), headers=headers,
-                   method=str(sent.get("method") or ""), body=None)
+                   method=str(sent.get("method") or ""), body=body)
 
 
 def _cookies_view(values: list[dict[str, Any]]) -> "Cookies":

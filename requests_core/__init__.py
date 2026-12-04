@@ -1244,6 +1244,11 @@ class Session:
             reply = self._handle.request_with_options(method, url, options)
         if getattr(self, "debug", False):
             _emit_debug(reply.get("debug") or [])
+        if encoded:
+            # The engine records the sent request without its body; the caller
+            # knows the bytes it asked for, so curl_cffi's `Response.request.body`
+            # gets filled from here.
+            reply["_request_body"] = encoded
         return self._finish(reply, self._handle, redirects_from=before)
 
     def _send_binary_with_headers(self, method: str, url: str, pairs: list[list[str]],
