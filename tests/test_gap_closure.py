@@ -949,3 +949,15 @@ def test_response_request_body_is_the_sent_bytes(server, kwargs, body):
 
 def test_response_request_body_is_none_without_a_body(server):
     assert rc.get(f"{server.base}/echo").request.body is None
+
+
+def test_cookie_attributes_survive_into_the_session_jar(server):
+    """HttpOnly, Secure and expiry must not be dropped when folding a
+    response's cookies into the session jar."""
+    with rc.Session() as session:
+        session.get(f"{server.base}/cookie-attrs")
+    sid = session.cookies.attributes("sid")
+    theme = session.cookies.attributes("theme")
+    assert sid["HttpOnly"] is True
+    assert theme["Secure"] is True
+    assert theme["Expires"]

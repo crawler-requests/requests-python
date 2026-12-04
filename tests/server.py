@@ -38,6 +38,12 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, b"hello from requests-core")
         elif path == "/echo":
             self._echo(b"")
+        elif path == "/cookie-attrs":
+            # Attributes the jar must keep: path scope, Secure, HttpOnly, expiry.
+            self._send(200, b"set", extra=[
+                ("Set-Cookie", "sid=abc123; Path=/; HttpOnly; SameSite=Lax"),
+                ("Set-Cookie", "theme=dark; Path=/; Secure; Max-Age=3600"),
+            ])
         elif path == "/cookie":
             # Two cookies, one with a path so the jar keeps both.
             self._send(200, b"set", extra=[("Set-Cookie", "sid=abc123; Path=/"),

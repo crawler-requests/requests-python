@@ -490,12 +490,15 @@ def _cookies_view(values: list[dict[str, Any]]) -> "Cookies":
     for value in values:
         if not isinstance(value, dict):
             continue
-        jar.set(str(value.get("Name", "")), str(value.get("Value", "")),
-                domain=str(value.get("Domain", "") or ""),
-                path=str(value.get("Path", "/") or "/"),
-                secure=bool(value.get("Secure", False)),
-                expires=value.get("Expires") or None,
-                http_only=bool(value.get("HttpOnly", False)))
+        # The engine's own jar (`rci_client_cookies`) uses lowercase keys; the
+        # Netscape `SET` lines this package parses use `Name`/`Value` casing.
+        jar.set(str(value.get("name", value.get("Name", ""))),
+                str(value.get("value", value.get("Value", ""))),
+                domain=str(value.get("domain", value.get("Domain", "")) or ""),
+                path=str(value.get("path", value.get("Path", "/")) or "/"),
+                secure=bool(value.get("secure", value.get("Secure", False))),
+                expires=value.get("expires", value.get("Expires")) or None,
+                http_only=bool(value.get("http_only", value.get("HttpOnly", False))))
     return jar
 
 

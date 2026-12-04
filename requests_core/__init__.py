@@ -1450,10 +1450,7 @@ class Session:
                 response.cookies = _response_cookies(raw_cookies, handle)
                 # Fold them into the session jar too, so the next request's
                 # Cookie header and `session.cookies` agree (as curl_cffi does).
-                for cookie in response.cookies:
-                    self.cookies.set(cookie, response.cookies.get(cookie),
-                                     domain=response.cookies.attributes(cookie).get("Domain", ""),
-                                     path=response.cookies.attributes(cookie).get("Path", "/"))
+                _fold_into_session(self.cookies, response.cookies)
             if activity and activity.get("redirects"):
                 response.redirects = list(activity["redirects"])[redirects_from:]
                 response.history = _redirect_history(reply.get("history"), response.redirects)
@@ -1464,10 +1461,7 @@ class Session:
             # the next request's Cookie header and `session.cookies` agree --
             # unless this session discards cookies by design.
             if not getattr(self, "discard_cookies", False):
-                for cookie in response.cookies:
-                    self.cookies.set(cookie, response.cookies.get(cookie),
-                                     domain=response.cookies.attributes(cookie).get("Domain", ""),
-                                     path=response.cookies.attributes(cookie).get("Path", "/"))
+                _fold_into_session(self.cookies, response.cookies)
             # The engine slices this response's own hops out of the handle's
             # cumulative log and reports them as `history`.
             response.redirects = list(activity.get("redirects", []))[redirects_from:]
@@ -2411,19 +2405,39 @@ def _can_job(session: "Session", kwargs: Mapping[str, Any]) -> bool:
     return True
 
 
+def _fold_into_session(session_jar: "Cookies", response_jar: "Cookies") -> None:
+    """Merge a response's cookies into the session jar with every attribute.
+
+    curl_cffi folds the engine jar back into the session's, so the next
+    request's Cookie header and `session.cookies` agree. Domain, path, secure,
+    expiry and HttpOnly all travel: dropping HttpOnly made the session jar's
+    copy differ from the response's.
+    """
+    for name in response_jar:
+        attrs = response_jar.attributes(name)
+        session_jar.set(name, response_jar.get(name),
+                        domain=str(attrs.get("Domain") or ""),
+                        path=str(attrs.get("Path") or "/"),
+                        secure=bool(attrs.get("Secure")),
+                        expires=attrs.get("Expires") or None,
+                        http_only=str(attrs.get("HttpOnly")) in ("True", "true")
+                        or attrs.get("HttpOnly") is True)
+
+
 def _response_cookies(lines: Iterable[str], handle: Any) -> "Cookies":
     """The response's ``Set-Cookie`` values, as curl_cffi's ``Cookies``.
 
-    The engine reports ``SET`` lines for the cookies a request stored; when a
-    step stored none (a 3xx, say) the handle's own jar is used so
-    ``resp.cookies`` still answers the name/value mapping.
+    The handle's jar (`rci_client_cookies`) carries every attribute the engine
+    recorded, including HttpOnly, which the Netscape `SET` lines in the
+    activity log drop. It wins; the `SET` lines are the fallback when the jar
+    cannot be read.
     """
-    values = _parse_cookie_changes(lines)
+    try:
+        values = handle.cookies()
+    except Exception:  # noqa: BLE001 - a report-only helper
+        values = []
     if not values:
-        try:
-            values = handle.cookies()
-        except Exception:  # noqa: BLE001 - a report-only helper
-            values = []
+        values = _parse_cookie_changes(lines)
     return _cookies_view(values)
 
 
