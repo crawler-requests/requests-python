@@ -10,6 +10,10 @@ BINARY = b"\x00\x01\x02\xff\xfe binary"
 
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
+    # Disable Nagle and the delayed-ACK interaction on loopback: without this
+    # every request/response pair costs ~40 ms (the standard delayed-ACK tick),
+    # which would dominate any timing a test measures.
+    disable_nagle_algorithm = True
 
     def _send(self, status, body=b"", content_type="text/plain; charset=utf-8", extra=None):
         self.send_response(status)

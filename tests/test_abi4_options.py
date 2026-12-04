@@ -31,7 +31,8 @@ def test_per_request_timeout_with_a_body_and_headers(server):
         echo = r.json()
         assert echo["headers"]["x-a"] == "1"
         assert echo["headers"]["content-type"] == "application/json"
-        assert echo["body"] == '{"k": 1}'
+        # curl_cffi serialises JSON with separators=(",", ":").
+        assert echo["body"] == '{"k":1}'
 
 
 def test_per_request_timeout_is_reported(server):

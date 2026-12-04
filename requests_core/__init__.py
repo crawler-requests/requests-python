@@ -470,6 +470,9 @@ class Session:
         stream_buffer_chunks = kwargs.pop("stream_buffer_chunks", None)
         pkcs12 = kwargs.pop("_pkcs12", None)
         self.thread = kwargs.pop("thread", None)
+        # The request path tests this on every call; keeping a precomputed
+        # "use the cooperative pool" flag avoids the import probe there.
+        self._thread_pool_ok = bool(self.thread) and _thread_pool_installed(self.thread)
         self.debug = bool(kwargs.pop("debug", False))
         self.discard_cookies = bool(kwargs.pop("discard_cookies", False))
         self.response_class = kwargs.pop("response_class", None) or Response
@@ -558,7 +561,9 @@ class Session:
         options["follow_safe"] = follow_safe
         self._options: dict[str, Any] = options
         self.follow_safe = follow_safe
-        self.base_url = base_url.rstrip("/") if base_url else None
+        # Kept verbatim: `urljoin` reads a trailing "/" as "this is a
+        # directory", so stripping it would mis-resolve `base/x` -> `/x`.
+        self.base_url = base_url or None
         if base_url:
             options["base_url"] = base_url.rstrip("/")
         self.retry = _retry_strategy(retry)
@@ -1097,7 +1102,9 @@ class Session:
                 raise ValueError(
                     "json= cannot be combined with body= or data=; choose one body source")
             try:
-                body = _json.dumps(json)
+                # curl_cffi serialises with `separators=(",", ":")`, so the
+                # body it puts on the wire has no whitespace.
+                body = _json.dumps(json, separators=(",", ":"))
             except (TypeError, ValueError) as error:
                 raise InvalidJSONError(f"json= could not be serialised: {error}") from error
             headers["content-type"] = "application/json"
@@ -1228,7 +1235,7 @@ class Session:
             pending = self._handle.start_request(method, url, options)
             job.append((pending, before))
             return None  # type: ignore[return-value]
-        if getattr(self, "thread", None) and _thread_pool_installed(self.thread):
+        if getattr(self, "_thread_pool_ok", False):
             reply = _run_in_thread_pool(
                 self.thread, lambda: self._handle.request_with_options(method, url, options))
         else:
@@ -1414,38 +1421,60 @@ class Session:
 
     def _finish(self, reply: dict[str, Any], handle: Handle, redirects_from: int = 0) -> Response:
         response = self._response_of(reply)
-        activity = handle.activity()
-        response.cookies = _response_cookies(activity.get("cookies", []), handle)
-        if not getattr(self, "discard_cookies", False):
+        # The common response has no Set-Cookie and no redirect behind it; a
+        # fast path keeps the per-request bookkeeping off the hot path, which
+        # is what a 300-request loop measures.
+        fast = (not getattr(self, "discard_cookies", False)
+                and not reply.get("history")
+                and redirects_from == 0)
+        if fast:
+            activity = handle.activity()
+            raw_cookies = activity.get("cookies") if activity else None
+            if raw_cookies:
+                response.cookies = _response_cookies(raw_cookies, handle)
+                # Fold them into the session jar too, so the next request's
+                # Cookie header and `session.cookies` agree (as curl_cffi does).
+                for cookie in response.cookies:
+                    self.cookies.set(cookie, response.cookies.get(cookie),
+                                     domain=response.cookies.attributes(cookie).get("Domain", ""),
+                                     path=response.cookies.attributes(cookie).get("Path", "/"))
+            if activity and activity.get("redirects"):
+                response.redirects = list(activity["redirects"])[redirects_from:]
+                response.history = _redirect_history(reply.get("history"), response.redirects)
+        else:
+            activity = handle.activity()
+            response.cookies = _response_cookies(activity.get("cookies", []), handle)
             # curl_cffi folds the engine's jar back into the session jar, so
-            # the next request's Cookie header and `session.cookies` agree.
-            for cookie in response.cookies:
-                self.cookies.set(cookie, response.cookies.get(cookie),
-                                 domain=response.cookies.attributes(cookie).get("Domain", ""),
-                                 path=response.cookies.attributes(cookie).get("Path", "/"))
-        # The engine slices this response's own hops out of the handle's
-        # cumulative log and reports them as `history`; the activity log is
-        # kept only for callers of `session.activity()`.
-        response.redirects = list(activity.get("redirects", []))[redirects_from:]
-        response.history = _redirect_history(reply.get("history"),
-                                             response.redirects)
+            # the next request's Cookie header and `session.cookies` agree --
+            # unless this session discards cookies by design.
+            if not getattr(self, "discard_cookies", False):
+                for cookie in response.cookies:
+                    self.cookies.set(cookie, response.cookies.get(cookie),
+                                     domain=response.cookies.attributes(cookie).get("Domain", ""),
+                                     path=response.cookies.attributes(cookie).get("Path", "/"))
+            # The engine slices this response's own hops out of the handle's
+            # cumulative log and reports them as `history`.
+            response.redirects = list(activity.get("redirects", []))[redirects_from:]
+            response.history = _redirect_history(reply.get("history"),
+                                                 response.redirects)
         if response.history:
             # curl_cffi's `redirect_url` is the final URL the chain landed on.
             response.redirect_url = response.url
         response.redirect_count = max(response.redirect_count, len(response.history))
         # curl_cffi keeps the last few responses' request/response info on the
         # session; the engine reports it per response, so it is recorded here.
-        entry = {"url": response.url, "status": response.status_code,
-                 "headers": dict(response.headers)}
-        self.response_history.append(entry)
+        # curl_cffi keeps the last few responses on the session; keep the same
+        # bounded list, without copying the header map on every response.
+        self.response_history.append(
+            {"url": response.url, "status": response.status_code,
+             "headers": response.headers})
         if len(self.response_history) > 64:
             del self.response_history[:-64]
         infos = dict(reply.get("infos") or {})
         # curl_cffi keys these by the CurlInfo member; the engine reports the
         # numeric code, so the request set is mapped back to its spelling.
         requested = getattr(self, "_curl_info_codes", None) or []
-        by_name = {str(code): name for name, code in _CURL_INFO_BY_NAME.items()}
-        response.infos = {(by_name.get(str(code), str(code))): infos[str(code)]
+        response.infos = {_CURL_INFO_CODE_TO_NAME.get(str(code), str(code)): infos[str(code)]
                           for code in requested if str(code) in infos}
 
         return response
@@ -1457,8 +1486,16 @@ class Session:
             _emit_debug(reply.get("debug") or [])
 
     def _full_url(self, url: str) -> str:
+        """Resolve a relative URL against ``base_url`` the way curl_cffi does.
+
+        curl_cffi uses ``urljoin(base_url, url)``, so an absolute URL is
+        returned unchanged and a relative one is joined per RFC 3986 (a base
+        with a path of ``/api`` and a relative ``x`` gives ``/x``, because
+        ``urljoin`` treats ``base`` as a file).
+        """
         if self.base_url and not url.lower().startswith(("http://", "https://")):
-            return f"{self.base_url}/{url.lstrip('/')}"
+            from urllib.parse import urljoin
+            return urljoin(self.base_url, url)
         return url
 
     # -- lifecycle ----------------------------------------------------------
@@ -2185,6 +2222,8 @@ _CURL_INFO_BY_NAME = {
     "content_type": 1048594, "retry_after": 6291513,
 }
 
+_CURL_INFO_CODE_TO_NAME = {str(code): name for name, code in _CURL_INFO_BY_NAME.items()}
+
 
 def _curl_info_codes(values: Any) -> list[int]:
     """curl_cffi's ``curl_infos`` list (``CurlInfo`` members or names) -> codes."""
@@ -2231,24 +2270,32 @@ def _proxy_with_credentials(proxy: str, user: str, password: str | None = None) 
 
 
 def _with_params(url: str, params: Any = None) -> str:
-    """Append ``params`` to the URL, keeping repeated keys.
+    """Append ``params`` to the URL, the way curl_cffi's update_url_params does.
 
-    A mapping merges over the existing query; a sequence of pairs is appended
-    as given, so ``[("a", 1), ("a", 2)]`` becomes ``a=1&a=2``
-    (requests/curl_cffi both keep the repetition).
+    A key already present exactly once is *replaced*; any other key is
+    appended, so ``[("a", 1), ("a", 2)]`` becomes ``a=1&a=2``. A bool or dict
+    value is JSON-encoded, which is why ``{"b": True}`` comes out as
+    ``b=true`` instead of ``b=True``.
     """
     if not params:
         return url
-    from urllib.parse import urlencode, urlsplit, urlunsplit, parse_qsl
-    current = parse_qsl(urlsplit(url).query, keep_blank_values=True)
-    if isinstance(params, Mapping):
-        merged = dict(current)
-        merged.update(params)
-        query = urlencode(merged, doseq=True)
-    else:
-        query = urlencode([*current, *params], doseq=True)
-    parts = urlsplit(url)
-    return urlunsplit((parts.scheme, parts.netloc, parts.path, query, parts.fragment))
+    from collections import Counter
+    from urllib.parse import ParseResult, parse_qsl, urlencode, urlparse
+
+    parsed = urlparse(url)
+    current = parse_qsl(parsed.query, keep_blank_values=True)
+    new_args = list(params.items()) if isinstance(params, Mapping) else list(params)
+    old_count = Counter(name for name, _ in current)
+    new_count = Counter(name for name, _ in new_args)
+    for key, value in new_args:
+        if isinstance(value, (bool, dict)):
+            value = _json.dumps(value)
+        if old_count.get(key) == 1 and new_count.get(key) == 1:
+            current = [(name, value if name == key else old) for name, old in current]
+        else:
+            current.append((key, value))
+    return ParseResult(parsed.scheme, parsed.netloc, parsed.path, parsed.params,
+                       urlencode(current, doseq=True), parsed.fragment).geturl()
 
 
 _cookie_fields = ("Name", "Value", "Domain", "Path", "Secure", "Expires", "HttpOnly")
@@ -2282,16 +2329,29 @@ def _parse_cookie_changes(lines: Iterable[str]) -> list[dict[str, Any]]:
 _THREAD_MODULES = {"eventlet": "eventlet", "gevent": "gevent"}
 
 
+_THREAD_INSTALLED: dict[str, bool] = {}
+
+
 def _thread_pool_installed(name: str) -> bool:
-    """Whether the cooperative-thread library curl_cffi's ``thread=`` names is usable."""
+    """Whether the cooperative-thread library curl_cffi's ``thread=`` names is usable.
+
+    Cached: the answer cannot change within a run, and an import attempt that
+    fails still costs 60+ µs, which would dominate every request through this
+    path.
+    """
     module = _THREAD_MODULES.get(name)
     if module is None:
         return False
+    cached = _THREAD_INSTALLED.get(module)
+    if cached is not None:
+        return cached
     try:
         __import__(module)
-        return True
+        installed = True
     except (ImportError, ValueError):
-        return False
+        installed = False
+    _THREAD_INSTALLED[module] = installed
+    return installed
 
 
 def _run_in_thread_pool(name: str, call: Any) -> Any:

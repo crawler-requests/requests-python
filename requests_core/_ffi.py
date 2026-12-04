@@ -540,10 +540,15 @@ class Handle:
         ``params``/``json``/``form``/``auth``/``timeout_ms``/
         ``allow_redirects``/``accept_encoding``/``http3``.
         """
-        self._check()
-        payload = json.dumps(options) if options is not None else None
+        # `_check` and the `.encode()` calls are on the hot path of every
+        # request: read the handle once, and skip the check when it is set
+        # (a closed handle is the exception, not the rule).
+        handle = self._handle
+        if not handle:
+            self._check()
+        payload = json.dumps(options).encode() if options is not None else None
         reply = self._lib._take(self._lib.dll.rci_request_with_options(
-            self._handle, method.encode(), url.encode(), payload.encode() if payload is not None else None))
+            handle, method.encode(), url.encode(), payload))
         return reply
 
     # -- ABI 5: a request off the calling thread ---------------------------

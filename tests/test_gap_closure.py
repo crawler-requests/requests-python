@@ -847,3 +847,25 @@ def test_a_partial_iter_then_content_collects_the_rest(server):
         first = b"".join(response.iter_content(4))
         assert first == b"hello from requests-core"
         assert response.content == first
+
+
+def test_json_body_is_compact(server):
+    """curl_cffi serialises with separators=(",", ":")."""
+    body = rc.post(f"{server.base}/echo", json={"a": [1, 2], "b": {"x": 1}}).json()["body"]
+    assert body == '{"a":[1,2],"b":{"x":1}}'
+
+
+def test_params_true_is_json_encoded(server):
+    response = rc.get(f"{server.base}/echo", params={"b": True, "l": [1, 2]})
+    assert response.url.endswith("?b=true&l=1&l=2")
+
+
+@pytest.mark.parametrize("base_path,relative,expected", [
+    ("/api?token=1", "x", "/x"),
+    ("/api/", "x", "/api/x"),
+    ("/api", "/x", "/x"),
+    ("/", "x", "/x"),
+])
+def test_base_url_uses_urljoin(server, base_path, relative, expected):
+    with rc.Session(base_url=f"{server.base}{base_path}") as session:
+        assert session.get(relative).url.endswith(expected)
