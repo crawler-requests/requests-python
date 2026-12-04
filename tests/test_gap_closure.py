@@ -245,7 +245,7 @@ def test_async_stream_is_an_async_context_manager(server):
 
 def test_extra_fp_accepts_a_dict():
     with rc.Session(extra_fp={"tls_grease": True, "http2_no_priority": True}) as session:
-        options = session.options()
+        options = session.handle_options()
         assert options["grease"] is True and options["http2_no_priority"] is True
 
 
@@ -468,7 +468,7 @@ def ws_server():
 
 def test_perk_is_expanded_into_the_http3_keys():
     with rc.Session(perk="1:65536;2:0|m,a,s,p|ff00") as session:
-        options = session.options()
+        options = session.handle_options()
     assert options["http3_settings"] == "1:65536;2:0"
     assert options["http3_pseudo_order"] == "masp"
     assert options["quic_transport_parameters"] == "ff00"
@@ -521,7 +521,7 @@ def test_cache_marks_a_repeated_get_as_cached(server):
 
 def test_dns_and_doh_options_are_forwarded():
     with rc.Session(dns="1.1.1.1", doh_url="https://1.1.1.1/dns-query") as session:
-        options = session.options()
+        options = session.handle_options()
     assert options["dns"] == "1.1.1.1"
     assert options["doh_url"] == "https://1.1.1.1/dns-query"
 
@@ -993,3 +993,25 @@ def test_async_request_takes_curl_cffi_s_positional_parameters(server):
             assert response.url.endswith("a=1")
 
     asyncio.run(go())
+
+
+def test_session_options_is_the_http_verb(server):
+    """curl_cffi's `Session.options` sends OPTIONS; the handle report is
+    `handle_options()`."""
+    import inspect
+
+    theirs = inspect.signature(curl.Session.options).parameters
+    ours = inspect.signature(rc.Session.options).parameters
+    assert list(ours) == list(theirs)
+    assert rc.options(f"{server.base}/echo").status_code == 200
+    with rc.Session() as session:
+        assert session.options(f"{server.base}/echo").status_code == 200
+        assert isinstance(session.handle_options(), dict)
+
+
+def test_async_ws_connect_signature_matches_curl_cffi():
+    import inspect
+
+    theirs = inspect.signature(curl.AsyncSession.ws_connect).parameters
+    ours = inspect.signature(rc.AsyncSession.ws_connect).parameters
+    assert list(ours) == list(theirs)

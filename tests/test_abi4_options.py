@@ -132,7 +132,7 @@ def test_impersonate_no_flag_drops_the_preset_headers(server):
 
 def test_session_options_report_the_handle_settings(server):
     with rc.Session(timeout=5, verify=False, interface="lo") as session:
-        options = session.options()
+        options = session.handle_options()
         assert options["timeout_ms"] == 5000
         assert options["insecure"] is True
         assert options["interface"] == "lo"
@@ -141,14 +141,14 @@ def test_session_options_report_the_handle_settings(server):
 def test_akamai_sets_the_http2_shape():
     akamai = "1:65536;2:0;4:6291456;6:262144|15597570|m,s,a,p"
     with rc.Session(akamai=akamai) as session:
-        assert session.options()["akamai"] == akamai
+        assert session.handle_options()["akamai"] == akamai
 
 
 def test_perk_reaches_the_handle():
     # curl_cffi's perk = HTTP/3 SETTINGS | pseudo order | QUIC parameters;
     # the engine expands it into the three keys it stands for.
     with rc.Session(perk="1:65536;2:0|m,a,s,p|ff00") as session:
-        options = session.options()
+        options = session.handle_options()
         assert options["http3_settings"] == "1:65536;2:0"
         assert options["http3_pseudo_order"] == "masp"
         assert options["quic_transport_parameters"] == "ff00"

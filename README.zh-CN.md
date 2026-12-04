@@ -106,7 +106,7 @@ curl 的 `CURLOPT_SSLCERT`/`CURLOPT_SSLKEY`。
 - 逐请求的 `timeout` 走 `rci_request_with_options`，因此 `Response` 还会带上
   `elapsed_ms`、`elapsed`、`download_size`、`primary_ip`、`primary_port`。
 - `Session.cookie_jar()` 返回引擎的 cookie jar，每个 cookie 带属性（name、value、
-  domain、path、secure、http_only、expires）；`Session.options()` 返回句柄的构建设置。
+  domain、path、secure、http_only、expires）；`Session.handle_options()` 返回句柄的构建设置。
 - `Response` 暴露 `status_code`、`http_version`（curl 的版本号，可读形式在
   `version_text`）、`url`、`headers`（大小写不敏感、重复名字保留、`raw` 为字节）、
   `text`、`content`、`json()`、`iter_content()`、`iter_lines()`、

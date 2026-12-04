@@ -90,7 +90,7 @@ def test_extra_fp_fields_reach_the_handle():
     with rc.Session(extra_fp=ExtraFingerprints(tls_grease=True,
                                                tls_permute_extensions=True,
                                                http2_no_priority=True)) as session:
-        options = session.options()
+        options = session.handle_options()
         assert options["grease"] is True
         assert options["permute_extensions"] is True
         assert options["http2_no_priority"] is True

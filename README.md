@@ -127,7 +127,7 @@ certificate for mTLS, curl's `CURLOPT_SSLCERT`/`CURLOPT_SSLKEY`.
   `primary_ip` and `primary_port`.
 - `Session.cookie_jar()` returns the engine's jar with each cookie's
   attributes (name, value, domain, path, secure, http_only, expires);
-  `Session.options()` reports the handle's settings.
+  `Session.handle_options()` reports the handle's settings.
 - `Response` exposes `status_code`, `http_version` (curl's version number,
   the printable form in `version_text`), `url`, `headers` (case-insensitive,
   repeated names kept, `raw` as bytes), `text`, `content`, `json()`,

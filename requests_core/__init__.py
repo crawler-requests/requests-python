@@ -1386,11 +1386,12 @@ class Session:
         response = self.request("GET", url, **kwargs)
         return response.save(path)
 
-    def options(self, url: str | None = None, **kwargs: Any) -> Any:
-        if url is None:
-            # `Session.options` with no URL is the handle's option report, as
-            # curl_cffi's session-level helper allows.
-            return self._handle.options()
+    def options(self, url: str, **kwargs: Any) -> Response:
+        """HTTP ``OPTIONS`` (curl_cffi's `Session.options(url, ...)`).
+
+        `handle_options()` reports the handle's own settings; this one is the
+        verb, as in curl_cffi.
+        """
         return self.request("OPTIONS", url, **kwargs)
 
     def trace(self, url: str, **kwargs: Any) -> Response:
@@ -1550,7 +1551,7 @@ class Session:
         """The engine's cookie jar: name, value, domain, path, secure, http_only, expires."""
         return self._handle.cookies()
 
-    def options(self) -> dict[str, Any]:
+    def handle_options(self) -> dict[str, Any]:
         """The settings this session's handle was built with."""
         return self._handle.options()
 
@@ -1703,9 +1704,13 @@ class WebSocket:
         return data.decode("utf-8", "replace")
 
     # -- lifecycle ----------------------------------------------------------
-    def run_forever(self, url: str = "", on_message: Any = None, on_error: Any = None,
-                    on_open: Any = None, on_close: Any = None, on_data: Any = None,
-                    keep_running: Any = None, **kwargs: Any) -> None:
+    def run_forever(self, url: str = "", **kwargs: Any) -> None:
+        on_message = kwargs.pop("on_message", None)
+        on_error = kwargs.pop("on_error", None)
+        on_open = kwargs.pop("on_open", None)
+        on_close = kwargs.pop("on_close", None)
+        on_data = kwargs.pop("on_data", None)
+        keep_running = kwargs.pop("keep_running", None)
         """Feed every frame to the callbacks until close or a callback raises.
 
         A socket from :meth:`Session.websocket` is already connected, so ``url``
@@ -1738,20 +1743,22 @@ class WebSocket:
                 on_close(self, int(self._close_code), self._close_reason)
         return self
 
-    def connect(self, url: str = "", *, headers: Any = None, cookies: Any = None,
-                params: Any = None, auth: Any = None, timeout: Any = None,
-                allow_redirects: Any = None, max_redirects: Any = None, proxies: Any = None,
-                proxy: Any = None, proxy_auth: Any = None, verify: Any = None,
-                referer: Any = None, accept_encoding: Any = None, impersonate: Any = None,
-                ja3: Any = None, akamai: Any = None, perk: Any = None, extra_fp: Any = None,
-                default_headers: Any = None, http_version: Any = None, interface: Any = None,
-                cert: Any = None, max_recv_speed: Any = None, quote: Any = None,
-                curl_options: Any = None, debug: Any = None, **kwargs: Any) -> bool:
+    def connect(self, url: str = "", *, params: Any = None, headers: Any = None,
+                cookies: Any = None, auth: Any = None, timeout: Any = None,
+                allow_redirects: Any = None, max_redirects: Any = None,
+                proxies: Any = None, proxy: Any = None, proxy_auth: Any = None,
+                verify: Any = None, referer: Any = None, accept_encoding: Any = None,
+                impersonate: Any = None, ja3: Any = None, akamai: Any = None,
+                perk: Any = None, extra_fp: Any = None, default_headers: Any = None,
+                quote: Any = None, http_version: Any = None, interface: Any = None,
+                cert: Any = None, max_recv_speed: Any = None,
+                curl_options: Any = None) -> bool:
         """curl_cffi's ``connect(url, ...)``: this socket is already open.
 
         curl_cffi opens the socket here; a socket from
         :meth:`Session.websocket` is already connected, so the request-shaped
-        arguments are accepted and ignored.
+        arguments are accepted and ignored. The parameter list and order match
+        curl_cffi's so a caller's keywords land on the same names.
         """
         return True
 
@@ -2629,11 +2636,37 @@ class AsyncSession:
         finally:
             await response.aclose()
 
-    async def ws_connect(self, url: str, **kwargs: Any) -> "WebSocket":
+    async def ws_connect(self, url: str, autoclose: Any = True, params: Any = None,
+                         headers: Any = None, cookies: Any = None, auth: Any = None,
+                         timeout: Any = None, allow_redirects: Any = None,
+                         max_redirects: Any = None, proxies: Any = None,
+                         proxy: Any = None, proxy_auth: Any = None, verify: Any = None,
+                         referer: Any = None, accept_encoding: Any = None,
+                         impersonate: Any = None, ja3: Any = None, akamai: Any = None,
+                         perk: Any = None, extra_fp: Any = None,
+                         default_headers: Any = None, quote: Any = None,
+                         http_version: Any = None, interface: Any = None,
+                         cert: Any = None, max_recv_speed: Any = None,
+                         recv_queue_size: Any = 32, send_queue_size: Any = 16,
+                         max_send_batch_size: Any = 32, coalesce_frames: Any = False,
+                         ws_retry: Any = None, recv_time_slice: Any = 0.005,
+                         send_time_slice: Any = 0.001, max_message_size: Any = 4194304,
+                         drain_on_error: Any = False,
+                         block_on_recv_queue_full: Any = True,
+                         curl_options: Any = None) -> "WebSocket":
+        """curl_cffi's async WebSocket connect, same parameter list.
+
+        Only the handshake headers reach the engine (the rest are the socket
+        options this package has no queue to apply); an open sync socket is
+        wrapped in :class:`AsyncWebSocket`.
+        """
         import asyncio
         loop = asyncio.get_running_loop()
-        headers = kwargs.get("headers")
-        return await loop.run_in_executor(None, lambda: self._session.websocket(url, headers=headers))
+        socket = await loop.run_in_executor(
+            None, lambda: self._session.websocket(url, headers=headers))
+        return AsyncWebSocket(self, socket, autoclose=autoclose,
+                              recv_queue_size=recv_queue_size,
+                              send_queue_size=send_queue_size, ws_retry=ws_retry)
 
     # curl_cffi's pool bookkeeping has no engine equivalent (one handle one
     # pool), so these are no-ops that keep the names importable.
