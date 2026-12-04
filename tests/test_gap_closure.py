@@ -961,3 +961,18 @@ def test_cookie_attributes_survive_into_the_session_jar(server):
     assert sid["HttpOnly"] is True
     assert theme["Secure"] is True
     assert theme["Expires"]
+
+
+def test_request_takes_curl_cffi_s_positional_parameters(server):
+    """curl_cffi's first 34 parameters are positional-or-keyword."""
+    import inspect
+
+    theirs = inspect.signature(curl.Session.request).parameters
+    ours = inspect.signature(rc.Session.request).parameters
+    theirs_list = [n for n in theirs if n != "self"]
+    assert [n for n in ours if n != "self"][:len(theirs_list)] == theirs_list
+    for name in theirs_list:
+        assert ours[name].kind is theirs[name].kind, name
+    # A positional `params` call works, as it does in curl_cffi.
+    with rc.Session() as session:
+        assert session.request("GET", f"{server.base}/index.html", {"a": "1"}).url.endswith("a=1")

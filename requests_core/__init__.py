@@ -738,30 +738,57 @@ class Session:
         return options or None
 
     # -- requests -----------------------------------------------------------
-    def request(self, method: str, url: str, *, headers: Mapping[str, Any] | None = None,
-                body: Any = None, json: Any = None, data: Any = None, files: Any = None,
-                params: Mapping[str, Any] | None = None, cookies: Any = None,
-                auth: Any = None, allow_redirects: bool | None = None,
-                retry: int | None = None, raise_for_status: bool | None = None,
+    def request(self, method: str, url: str,
+                params: Mapping[str, Any] | None = None,
+                data: Any = None,
+                json: Any = None,
+                headers: Mapping[str, Any] | None = None,
+                cookies: Any = None,
+                files: Any = None,
+                auth: Any = None,
                 timeout: Any = NOT_SET,
-                stream: bool | None = None, max_filesize: Any = None,
-                referer: str | None = None, accept_encoding: str | None = "gzip, deflate, br",
-                default_encoding: Any = "utf-8", discard_cookies: bool = False,
-                content_callback: Any = None, max_redirects: int | None = None,
-                http_version: str | None = None, proxies: Any = None,
-                proxy: str | None = None, proxy_auth: Any = None,
-                verify: bool | None = None, impersonate: str | None = None,
-                interface: str | None = None, cert: Any = None,
-                ja3: str | None = None, default_headers: bool | None = None,
-                akamai: str | None = None, perk: str | None = None,
-                multipart: Any = None, quote: Any = "", max_recv_speed: Any = 0,
+                allow_redirects: bool | None = None,
+                max_redirects: int | None = None,
+                proxies: Any = None,
+                proxy: str | None = None,
+                proxy_auth: Any = None,
+                verify: bool | None = None,
+                referer: str | None = None,
+                accept_encoding: str | None = "gzip, deflate, br",
+                content_callback: Any = None,
+                impersonate: str | None = None,
+                ja3: str | None = None,
+                akamai: str | None = None,
+                perk: str | None = None,
+                extra_fp: Any = None,
+                default_headers: bool | None = None,
+                default_encoding: Any = "utf-8",
+                quote: Any = "",
+                http_version: str | None = None,
+                interface: str | None = None,
+                cert: Any = None,
+                stream: bool | None = None,
+                max_recv_speed: Any = 0,
+                multipart: Any = None,
+                discard_cookies: bool = False,
+                *, body: Any = None,
+                retry: int | None = None, raise_for_status: bool | None = None,
+                max_filesize: Any = None,
                 http3: Any = None, retries: int | None = None,
-                extra_fp: Any = None, base_url: str | None = None,
+                base_url: str | None = None,
                 default_encoding_errors: str = "replace",
                 dns: str | list[str] | None = None,
                 doh_url: str | None = None,
                 cache: Any = None,
                 _job: list[Any] | None = None) -> Response:
+        """Send one request.
+
+        The first 35 parameters are positional-or-keyword, in curl_cffi's own
+        order, so a call that passed `params` or `data` by position still
+        works; this package's extras (`body`, `retry`, `raise_for_status`,
+        `max_filesize`, `http3`, `dns`, `doh_url`, `cache`, `base_url`) stay
+        keyword-only.
+        """
         method = method.upper()
         self._sync_handle()
         # Session-level attributes first; a per-call argument overrides them.
