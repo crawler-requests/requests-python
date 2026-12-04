@@ -900,3 +900,12 @@ def test_headers_repr_matches_curl_cffi():
     assert repr(rc.Headers([("A", "1"), ("A", "2")])) == "Headers([('A', '1'), ('A', '2')])"
     # Sensitive values are hidden.
     assert repr(rc.Headers({"Authorization": "secret"})) == "Headers({'Authorization': '[secure]'})"
+
+
+def test_the_default_accept_encoding_replaces_the_preset_s(server):
+    """curl_cffi's default is "gzip, deflate, br"; Chrome's preset also says
+    zstd, so the default has to be sent rather than left to the preset."""
+    echo = rc.get(f"{server.base}/echo").json()["headers"]
+    assert echo["accept-encoding"] == "gzip, deflate, br"
+    echo = rc.get(f"{server.base}/echo", accept_encoding="gzip").json()["headers"]
+    assert echo["accept-encoding"] == "gzip"

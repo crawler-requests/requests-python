@@ -830,7 +830,8 @@ class Session:
             # `sess.retry = 3` is the plain-count shorthand curl_cffi allows.
             retry_policy = _retry_strategy(retry_policy)
         attempts = retry_policy.count
-        headers = self._parity_headers(headers, referer, accept_encoding, discard_cookies)
+        headers = self._parity_headers(headers, referer, accept_encoding, discard_cookies,
+                                       impersonated=impersonate or self.impersonate)
         if multipart is not None:
             if files is not None or data is not None or json is not None:
                 raise ValueError(
@@ -1254,23 +1255,32 @@ class Session:
         finally:
             temp.close()
 
-    def _parity_headers(self, headers, referer, accept_encoding, discard_cookies):
+    def _parity_headers(self, headers, referer, accept_encoding, discard_cookies,
+                        impersonated: str | None = None):
         """curl_cffi's per-request header knobs, folded into the header map."""
         headers = dict(headers or {})
         if referer is not None:
             headers["referer"] = referer
-        if accept_encoding is not None:
-            # curl_cffi's default value; the preset's own header is only
-            # replaced when the caller names something else.
-            if accept_encoding != "gzip, deflate, br":
-                headers["accept-encoding"] = accept_encoding
+        if impersonated is not None:
+            # A preset's own header wins: curl_cffi calls `impersonate()` after
+            # CURLOPT_ACCEPT_ENCODING, so even an explicit accept_encoding=
+            # does not change it (verified against curl_cffi). Nothing is sent
+            # here, which leaves the preset's header untouched.
+            pass
+        elif accept_encoding is not None:
+            # No preset for this request: curl_cffi's own CURLOPT_ACCEPT_ENCODING
+            # applies, and its default value ("gzip, deflate, br") replaces
+            # whatever the handle's preset carried.
+            headers["accept-encoding"] = accept_encoding
         else:
-            # The ABI merges headers over the preset, so a preset
-            # Accept-Encoding cannot be dropped per request; say so.
+            # `None` means "send no Accept-Encoding", but the transport's
+            # decompression layer re-adds its own when the header is absent (a
+            # null value only drops the preset's copy). This is an engine
+            # limitation: say so instead of pretending.
+            headers["accept-encoding"] = None
             warnings.warn(
-                "accept_encoding=None cannot drop the preset's Accept-Encoding: "
-                "the engine merges headers and the ABI has no per-header removal",
-                stacklevel=2)
+                "accept_encoding=None cannot remove the header: the transport "
+                "advertises its own encodings when none is given", stacklevel=3)
         if discard_cookies:
             headers = {name: value for name, value in headers.items()
                        if name.lower() != "cookie"}
