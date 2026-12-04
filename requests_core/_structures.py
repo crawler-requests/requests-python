@@ -16,6 +16,14 @@ from typing import Any, Optional
 _SENSITIVE = {"authorization", "proxy-authorization"}
 
 
+def obfuscate_sensitive_headers(items: Any) -> "Iterator[tuple[Any, Any]]":
+    """Replace the value of an auth header with ``[secure]`` (curl_cffi's repr)."""
+    for key, value in items:
+        if _to_str(key).lower() in _SENSITIVE:
+            value = "[secure]"
+        yield key, value
+
+
 def _to_str(value: Any, encoding: str = "utf-8") -> str:
     return value if isinstance(value, str) else value.decode(encoding)
 
@@ -123,10 +131,10 @@ class CaseInsensitiveDict(MutableMapping):
         return out
 
     def multi_items(self) -> list[tuple[str, Optional[str]]]:
-        """Every (name, value) pair, repeated names included."""
-        return [(key.decode(self.encoding),
+        """Every (name, value) pair, repeated names included, original case kept."""
+        return [(raw.decode(self.encoding),
                  value.decode(self.encoding) if value is not None else None)
-                for _, key, value in self._list]
+                for raw, _, value in self._list]
 
     def get_list(self, key: str, split_commas: bool = False) -> list[str]:
         """Every value for one name."""
@@ -210,7 +218,17 @@ class CaseInsensitiveDict(MutableMapping):
         return CaseInsensitiveDict(self)
 
     def __repr__(self) -> str:
-        return str(dict(self.items()))
+        """curl_cffi's form: the class name, original key case, sensitive
+        header values hidden, and the encoding only when it is not ascii."""
+        encoding_str = ""
+        if self.encoding != "ascii":
+            encoding_str = f", encoding={self.encoding!r}"
+        entries = obfuscate_sensitive_headers(self.multi_items())
+        as_list = list(entries)
+        as_dict = dict(as_list)
+        if len(as_dict) == len(as_list):
+            return f"Headers({as_dict!r}{encoding_str})"
+        return f"Headers({as_list!r}{encoding_str})"
 
 
 Headers = CaseInsensitiveDict

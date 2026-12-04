@@ -208,7 +208,8 @@ def test_headers_from_a_colon_delimited_list():
 def test_headers_keep_repeated_names():
     headers = rc.Headers([("Set-Cookie", "a=1"), ("Set-Cookie", "b=2")])
     assert headers.get_list("set-cookie") == ["a=1", "b=2"]
-    assert headers.multi_items() == [("set-cookie", "a=1"), ("set-cookie", "b=2")]
+    # `multi_items` keeps the original case, as curl_cffi's repr needs it.
+    assert headers.multi_items() == [("Set-Cookie", "a=1"), ("Set-Cookie", "b=2")]
 
 
 def test_headers_raw_is_bytes_pairs():
@@ -892,3 +893,10 @@ def test_a_single_null_header_value_reads_as_none():
     assert rc.Headers({"A": None}).get("A") is None
     # Mixed null and real values join the way curl_cffi spells it.
     assert rc.Headers([("A", "1"), ("A", None)]).get("A") == "1, None"
+
+
+def test_headers_repr_matches_curl_cffi():
+    assert repr(rc.Headers({"A": "1"})) == "Headers({'A': '1'})"
+    assert repr(rc.Headers([("A", "1"), ("A", "2")])) == "Headers([('A', '1'), ('A', '2')])"
+    # Sensitive values are hidden.
+    assert repr(rc.Headers({"Authorization": "secret"})) == "Headers({'Authorization': '[secure]'})"

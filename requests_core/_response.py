@@ -407,8 +407,9 @@ class Response:
         for line in self.iter_lines(chunk_size, decode_unicode, delimiter):
             yield line
 
-    def __bool__(self) -> bool:
-        return self.ok
+    # curl_cffi's Response has no `__bool__`, so `if response:` is always
+    # truthy; callers test `.ok` instead. Defining one here made an error
+    # response falsy, which diverges from the library being replaced.
 
     def __enter__(self) -> "Response":
         return self

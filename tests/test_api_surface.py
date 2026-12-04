@@ -274,7 +274,10 @@ def test_response_multi_header_join(server):
 
 def test_response_ok_and_bool(server):
     assert rc.get(f"{server.base}/index.html").ok is True
-    assert not rc.get(f"{server.base}/status/404")
+    assert rc.get(f"{server.base}/status/404").ok is False
+    # curl_cffi's Response has no __bool__, so it is always truthy; `.ok` is
+    # the test, mirroring curl_cffi.
+    assert bool(rc.get(f"{server.base}/status/404")) is True
 
 
 def test_response_raise_for_status_4xx_and_5xx(server):
