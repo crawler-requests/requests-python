@@ -71,8 +71,14 @@ class Curl:
     def imp(self, *args: Any, **kwargs: Any) -> Any:
         return self
 
-    def version(self) -> str:
-        return "rci"
+    def version(self) -> bytes:
+        """The engine's version string, in libcurl's ``bytes`` shape."""
+        try:
+            from . import ABI_VERSION, default_library
+
+            return f"rust-curl-impersonate/ABI{default_library().version} BoringSSL".encode()
+        except Exception:  # noqa: BLE001 - a report-only call
+            return b"rust-curl-impersonate"
 
     def upkeep(self) -> int:
         return 0

@@ -8,6 +8,9 @@ from . import _exceptions as _source
 __all__ = [n for n in dir(_source) if n[0].isupper() and n not in ("Literal", "Union")]
 
 globals().update({n: getattr(_source, n) for n in __all__})
+# The lowercase helpers the package relied on before this module existed.
+advice = _source.advice
+from_engine = _source.from_engine
 
 
 def code2error(code: int, msg: str = "") -> type:

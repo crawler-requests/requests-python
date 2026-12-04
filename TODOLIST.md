@@ -6,6 +6,33 @@
 
 图例：`[x]` 已对齐并有测试；`[~]` 有意不做 / 受引擎 ABI 限制（附原因）。
 
+## 层 0：符号全量对齐（"curl_cffi 有的必须有"）
+
+以本机 curl_cffi 0.15 为准，15 组模块逐一比对后**零缺失**：
+
+- [x] 包级：`Curl` / `AsyncCurl` / `ffi` / `CurlError` / `__version__` /
+      `CurlCffiWarning` / `BaseSession` / `CurlMorsel` / `BaseSessionParams` /
+      `StreamRequestParams` / `DEFAULT_*` 九个预设 / `TLS_*` 表 /
+      `HttpVersionLiteral` / `RetryBackoff` / `NotSetType` / `ExtraFpDict`
+- [x] `requests_core.curl`（curl_cffi 的低层模块）：`CURLINFO_*` 调试类型常量、
+      `CURL_READFUNC_*` / `CURL_WRITEFUNC_*` 回调返回码、`slist_to_list`、
+      `ensure_int`、`bytes_to_hex`、各回调桩、`ffi`
+- [x] `requests_core.const`：`CurlIpResolve`、`CurlWsFlag`
+- [x] `requests_core.utils`：`requote_uri` / `update_url_params` /
+      `normalize_http_version` / `normalize_browser_type` / `update_header_line` /
+      `peek_queue` / `peek_aio_queue` / `set_*_options` / `toggle_extension(s)` /
+      `code2error` / `config_warnings` / `is_pro`
+- [x] `requests_core.cli`：`main` / `build_parser` / `process_url` /
+      `parse_request_items` / `parse_http_file` / `print_doctor` / `ParsedItems` /
+      `SUPPORTED_METHODS` / `handle_request` / `handle_run`
+- [x] 子模块按 curl_cffi 的做法 re-export 顶层名（`session`/`cookies`/`headers`/
+      `models`/`utils`/`websockets`/`impersonate`）
+- [x] **异常层次与 curl_cffi 一致**：`RequestException → CurlError → OSError`，
+      所以 `except OSError` / `except CurlError` 都能接住请求错误
+
+验证：`tests/test_gap_closure.py::test_every_curl_cffi_symbol_exists_at_every_level`
+与 `::test_every_curl_cffi_method_and_parameter_exists` 把结论固化成断言。
+
 ## 层 1：符号与签名
 
 - [x] `Session.request()`：curl_cffi 的 32 个参数名全含，默认值逐个一致

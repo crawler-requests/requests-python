@@ -1127,3 +1127,36 @@ def test_every_curl_cffi_method_and_parameter_exists():
             if lost:
                 problems.append(f"{cls_name}.{method} lost {lost}")
     assert problems == [], problems
+
+
+def test_curl_object_is_usable_as_curl_cffi_s(server):
+    """`Curl` can be built, passed as `Session(curl=...)`, and introspected."""
+    curl_obj = rc.Curl()
+    assert isinstance(curl_obj.version(), bytes)
+    curl_obj.setopt(rc.CurlOpt.URL, "http://example.com/")
+    assert isinstance(curl_obj.duphandle(), rc.Curl)
+    with rc.Session(curl=curl_obj) as session:
+        assert session.get(f"{server.base}/index.html").status_code == 200
+
+
+def test_async_curl_bookkeeping_round_trips():
+    async_curl = rc.AsyncCurl()
+    handle_key = async_curl.add_handle(rc.Curl())
+    assert isinstance(handle_key, int)
+    async_curl.remove_handle(handle_key)
+    async_curl.close()
+
+
+def test_ffi_compat_object_allocates_and_casts():
+    buffer = rc.ffi.new("char[]", 8)
+    assert rc.ffi.cast("void *", buffer) is not None
+    assert rc.ffi.typeof(buffer) == "void *"
+
+
+def test_cli_helpers_match_curl_cffi(server):
+    assert rc.cli.process_url(":8080") == "http://localhost:8080"
+    assert rc.cli.process_url("example.com") == "https://example.com"
+    parsed = rc.cli.parse_request_items(["Header:X-A=1", "Query:q=2"])
+    assert parsed.headers == {"X-A": "1"} and parsed.query_params == [("q", "2")]
+    assert rc.cli.SUPPORTED_METHODS >= {"GET", "POST", "PUT", "PATCH", "DELETE"}
+    assert len(rc.cli.parse_http_file("GET https://x/\nX-A: 1\n")) == 1
