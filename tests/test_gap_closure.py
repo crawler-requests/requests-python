@@ -1015,3 +1015,21 @@ def test_async_ws_connect_signature_matches_curl_cffi():
     theirs = inspect.signature(curl.AsyncSession.ws_connect).parameters
     ours = inspect.signature(rc.AsyncSession.ws_connect).parameters
     assert list(ours) == list(theirs)
+
+
+def test_session_cookie_deletion_reaches_the_engine_jar(server):
+    """A deletion on `session.cookies` must also shrink the engine's jar."""
+    with rc.Session() as session:
+        session.get(f"{server.base}/cookie")
+        assert {c["name"] for c in session.cookie_jar()} == {"sid", "theme"}
+        session.cookies.delete("sid")
+        assert {c["name"] for c in session.cookie_jar()} == {"theme"}
+        echo = session.get(f"{server.base}/echo").json()["headers"]
+        assert "sid" not in (echo.get("cookie") or "")
+
+
+def test_session_cookie_set_reaches_the_engine_jar(server):
+    with rc.Session() as session:
+        session.cookies.set("added", "1", domain="127.0.0.1", path="/")
+        names = {c["name"] for c in session.cookie_jar()}
+        assert "added" in names

@@ -174,6 +174,20 @@
 - 同时导出 `multipart=CurlMime` 与 `files=`（curl_cffi 的 `files=` 直接
   NotImplementedError）。
 
+## ABI 5 数据面（2026-12-04，契约 39 函数）
+
+- [x] **`session.cookies` 的变更同步到引擎 jar**（`rci_client_set_cookie` /
+      `rci_client_delete_cookies`）。之前 `session.cookies.delete("sid")` 只改
+      Python 副本，引擎 jar 仍留着，`session.cookie_jar()` 会列出、且下次响应可能
+      回流。现由 `Cookies._on_change` 钩子镜像到引擎。
+- [x] **WebSocket 的帧类型与关闭码真正上线**（`rci_websocket_send_kind` /
+      `rci_websocket_close_with`）。`send(flags=PING)` 现在是 ping 帧而不是二进制帧，
+      `close(code, reason)` 的码与原因真的发给对端。
+- [~] `rci_websocket_open_with_callbacks` / `rci_websocket_run`：引擎有个 Rust 事件
+      循环版；Python 侧仍是 `run_forever` 的同步 recv 循环（行为正确、实现简单，
+      接引擎版要把 Python 回调塞进 Rust，收益是少几次 FFI 往返，暂不做）。
+- [~] `rci_http3_stream`：HTTP/3 流式单发；`http3_get` 已覆盖一次交换。
+
 ## 线上指纹对齐（2026-12-04，tls.peet.ws 实测）
 
 对同一 profile（chrome146 / chrome136 / chrome150）同时跑两边，比较服务端回显：
@@ -181,6 +195,10 @@
 - [x] **HTTP/2 `akamai_fingerprint` 逐字相同**，`akamai_fingerprint_hash` 相同
       （修复引擎两处：WINDOW_UPDATE 少 65535；Chrome 系预设缺伪头顺序 `m,a,s,p`）
 - [x] JA4 相同（现代反爬主要看 JA4）
+- [~] 老版本 Chrome（chrome100/104/110、edge99 等）的 `padding` 扩展：curl 有、我们没有
+      （JA4 前缀 t13d1516 与 t13d1515 之差）。BoringSSL 只在 ClientHello 256–511
+      字节时补 padding，libcurl 无条件补；强补只会让扩展数对上而体积仍差约 1KB。
+      已与引擎并行会话确认，属 libcurl vs wreq+BoringSSL 的布局差，非 profile 缺字段。
 - [~] JA3 不同：Chrome 的 `permute_extensions(true)` 每次握手随机置换扩展顺序
       （真实 Chrome 也这样做，libcurl-impersonate 不置换），所以 JA3 拼接哈希
       必然不同。这是**更真实**而非缺陷。

@@ -310,6 +310,26 @@ _BUILTIN_SIGNATURES = {
                            [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_char_p], True),
     "rci_websocket_send": (ctypes.c_void_p,
                            [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int], True),
+    # ABI 5 (data plane): cookie writes and the WebSocket event loop.
+    "rci_client_set_cookie": (ctypes.c_void_p, [ctypes.c_void_p, ctypes.c_char_p], True),
+    "rci_client_delete_cookies": (ctypes.c_void_p, [ctypes.c_void_p, ctypes.c_char_p], True),
+    "rci_websocket_send_kind": (ctypes.c_void_p,
+                                [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t,
+                                 ctypes.c_char_p], True),
+    "rci_websocket_close_with": (ctypes.c_void_p,
+                                 [ctypes.c_void_p, ctypes.c_uint16, ctypes.c_char_p], True),
+    "rci_websocket_open_with_options": (ctypes.c_void_p,
+                                        [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_char_p,
+                                         ctypes.c_char_p], True),
+    "rci_websocket_open_with_callbacks": (ctypes.c_void_p,
+                                          [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_char_p,
+                                           ctypes.c_char_p, ctypes.c_void_p, ctypes.c_void_p,
+                                           ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p], True),
+    "rci_websocket_run": (ctypes.c_void_p, [ctypes.c_void_p], True),
+    "rci_http3_stream": (ctypes.c_void_p,
+                         [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p,
+                          ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p,
+                          ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p], True),
     "rci_websocket_recv": (ctypes.c_void_p, [ctypes.c_void_p], True),
     "rci_websocket_close": (ctypes.c_void_p, [ctypes.c_void_p], True),
 }
@@ -596,6 +616,25 @@ class Handle:
         reply = self._lib._take(self._lib.dll.rci_client_cookies(self._handle))
         return reply.get("cookies", [])
 
+    def set_cookie(self, cookie: dict[str, Any]) -> None:
+        """Add or replace one cookie in the engine jar (ABI 5)."""
+        self._check()
+        payload = json.dumps(cookie)
+        reply = self._lib._take(self._lib.dll.rci_client_set_cookie(
+            self._handle, payload.encode()))
+        if "error" in reply:
+            raise RciError(reply["error"])
+
+    def delete_cookies(self, selector: dict[str, Any]) -> int:
+        """Remove cookies from the engine jar (ABI 5); returns the count."""
+        self._check()
+        payload = json.dumps(selector)
+        reply = self._lib._take(self._lib.dll.rci_client_delete_cookies(
+            self._handle, payload.encode()))
+        if "error" in reply:
+            raise RciError(reply["error"])
+        return int(reply.get("removed", 0))
+
     def last_headers(self) -> list[list[str]]:
         self._check()
         return self._lib._take(self._lib.dll.rci_client_last_headers(self._handle))
@@ -624,6 +663,26 @@ class Handle:
         buffer = ctypes.create_string_buffer(payload, len(payload)) if payload else None
         reply = self._lib._take(self._lib.dll.rci_websocket_send(
             self._handle, ctypes.cast(buffer, ctypes.c_void_p) if buffer else None, len(payload), binary))
+        if "error" in reply:
+            raise RciError(reply["error"])
+
+    def websocket_send_kind(self, payload: bytes, kind: str = "text") -> None:
+        """Send a frame of any kind: text, binary, ping or pong (ABI 5)."""
+        self._check()
+        buffer = ctypes.create_string_buffer(payload, len(payload)) if payload else None
+        kind_json = json.dumps({"kind": kind})
+        reply = self._lib._take(self._lib.dll.rci_websocket_send_kind(
+            self._handle, ctypes.cast(buffer, ctypes.c_void_p) if buffer else None,
+            len(payload), kind_json.encode()))
+        if "error" in reply:
+            raise RciError(reply["error"])
+
+    def websocket_close_with(self, code: int = 1000, reason: str = "") -> None:
+        """Close with an RFC 6455 code and reason (ABI 5); code 0 means 1000."""
+        if not self._handle:
+            return
+        reply = self._lib._take(self._lib.dll.rci_websocket_close_with(
+            self._handle, int(code or 1000), reason.encode() if reason else None))
         if "error" in reply:
             raise RciError(reply["error"])
 

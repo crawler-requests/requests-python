@@ -48,6 +48,10 @@ _PARAM_TYPES = {
     "RciRequestJob *": ctypes.c_void_p,
     "RciHeadCallback": ctypes.c_void_p,
     "RciReadCallback": ctypes.c_void_p,
+    "RciEventCallback": ctypes.c_void_p,
+    "RciMessageCallback": ctypes.c_void_p,
+    "RciTextCallback": ctypes.c_void_p,
+    "RciCloseCallback": ctypes.c_void_p,
     "RciChunkCallback": ctypes.c_void_p,
 }
 

@@ -643,6 +643,7 @@ class Session:
         self._handle = Handle(self._lib, wanted_profile, wanted or None)
         self._built_options = wanted
         self._built_profile = wanted_profile
+        self._attach_cookie_hook()
 
     @property
     def cookies(self) -> "Cookies":
@@ -652,6 +653,26 @@ class Session:
     @cookies.setter
     def cookies(self, value: Any) -> None:
         self._cookies = value if isinstance(value, Cookies) else Cookies(value)
+
+    def _cookie_hook(self, action: str, payload: dict[str, Any]) -> None:
+        """Mirror a change to `session.cookies` into the engine's jar (ABI 5).
+
+        The engine keeps its own jar and merges it into every request, so a
+        deletion that only touched the Python copy would come back on the next
+        response (and `session.cookie_jar()` would still list it).
+        """
+        handle = getattr(self, "_handle", None)
+        if handle is None:
+            return
+        if action == "set":
+            handle.set_cookie(payload)
+        elif action == "delete":
+            handle.delete_cookies(payload)
+
+    def _attach_cookie_hook(self) -> None:
+        jar = getattr(self, "_cookies", None)
+        if jar is not None:
+            jar._on_change = self._cookie_hook
 
     def _handle_options(self) -> dict[str, Any]:
         """The handle-level options implied by the session's current attributes."""
@@ -1629,7 +1650,11 @@ class WebSocket:
         if self.closed:
             raise WebSocketClosed("WebSocket is already closed")
         data = payload.encode("utf-8") if isinstance(payload, str) else bytes(payload)
-        self._handle.websocket_send(data, binary=not bool(flags & CurlWsFlag.TEXT))
+        # ABI 5 takes the frame kind by name, so a PING or PONG frame reaches
+        # the peer as one instead of going out as a binary message.
+        kind = "ping" if flags & CurlWsFlag.PING else (
+            "text" if flags & CurlWsFlag.TEXT else "binary")
+        self._handle.websocket_send_kind(data, kind)
         return len(data)
 
     def send_text(self, text: str) -> int:

@@ -65,7 +65,21 @@ def _ascii_scrub(value: str) -> str:
 class Cookies(MutableMapping[str, str]):
     """A mutable name -> value mapping backed by a :class:`CookieJar`."""
 
+    # A Session installs a callback here so a mutation also reaches the
+    # engine's jar (`rci_client_set_cookie`/`rci_client_delete_cookies`);
+    # a standalone Cookies has no engine behind it and leaves it None.
+    _on_change: Any = None
+    _loading: bool = False
+
     def __init__(self, cookies: Any = None) -> None:
+        self._on_change = None
+        self._loading = True
+        try:
+            self._load(cookies)
+        finally:
+            self._loading = False
+
+    def _load(self, cookies: Any = None) -> None:
         if cookies is None or isinstance(cookies, dict):
             self.jar = CookieJar()
             if isinstance(cookies, dict):
@@ -125,6 +139,9 @@ class Cookies(MutableMapping[str, str]):
             secure=secure, expires=expires, discard=expires is None, comment=None,
             comment_url=None, rest={"HttpOnly": http_only}, rfc2109=False,
         ))
+        self._notify("set", {"name": name, "value": value, "domain": domain, "path": path,
+                             "secure": bool(secure), "http_only": bool(http_only),
+                             "expires": int(expires or 0)})
 
     def get(self, name: str, default: Any = None, domain: Any = None,
             path: Any = None) -> Any:
@@ -153,6 +170,12 @@ class Cookies(MutableMapping[str, str]):
                 and (path is None or cookie.path == path)}
 
     def delete(self, name: str, domain: Any = None, path: Any = None) -> None:
+        selector: dict[str, Any] = {"name": name}
+        if domain is not None:
+            selector["domain"] = domain
+        if path is not None:
+            selector["path"] = path
+        self._notify("delete", selector)
         if domain is not None and path is not None:
             self.jar.clear(domain, path, name)
             return
@@ -163,6 +186,8 @@ class Cookies(MutableMapping[str, str]):
             self.jar.clear(cookie.domain, cookie.path, cookie.name)
 
     def clear(self, domain: Any = None, path: Any = None) -> None:
+        if domain is None and path is None:
+            self._notify("delete", {"all": True})
         args: list[Any] = []
         if domain is not None:
             args.append(domain)
@@ -176,6 +201,14 @@ class Cookies(MutableMapping[str, str]):
             self.jar.set_cookie(cookie)
         for name, value in kwargs.items():
             self.set(name, value)
+
+    def _notify(self, action: str, payload: dict[str, Any]) -> None:
+        if self._loading or self._on_change is None:
+            return
+        try:
+            self._on_change(action, payload)
+        except Exception:  # noqa: BLE001 - the jar must stay usable without an engine
+            pass
 
     def get_cookies_for_curl(self, request: Any = None) -> list["CurlMorsel"]:
         """Every cookie as a morsel; a hostname is filled in when the jar has none."""

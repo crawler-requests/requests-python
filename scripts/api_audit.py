@@ -35,6 +35,11 @@ INTERNAL = {
     # curl_cffi 0.15 has no streaming-upload argument (`data=` stops at
     # BytesIO, which is read whole), so there is no Python call for this yet.
     "rci_request_upload": "no curl_cffi surface; a file object is read whole, like data=BytesIO",
+    # ABI 5 data plane: callbacks the engine can drive.
+    "rci_websocket_open_with_callbacks": "the engine-side event loop; Python's run_forever drives the sync socket",
+    "rci_websocket_run": "same: run_forever is a Python loop over rci_websocket_recv",
+    "rci_websocket_open_with_options": "handshake headers already travel through rci_websocket_open",
+    "rci_http3_stream": "a streaming GET over QUIC; http3_get already answers one exchange",
     "rci_get": "Library.get (one-shot helper)",
     "rci_last_error": "Handle construction error path",
     "rci_string_free": "every `char *` read; ownership release",
@@ -55,7 +60,9 @@ ROUTES = {
                  "rci_websocket_recv", "rci_websocket_close",
                  "rci_request_with_options", "rci_client_cookies", "rci_client_options",
                  "rci_client_terminate", "rci_client_reset_terminate",
-                 "rci_request_start", "rci_request_poll", "rci_request_job_free"],
+                 "rci_request_start", "rci_request_poll", "rci_request_job_free",
+                 "rci_client_set_cookie", "rci_client_delete_cookies",
+                 "rci_websocket_send_kind", "rci_websocket_close_with"],
     "Response": ["(pure Python, decodes a response JSON)"],
 }
 

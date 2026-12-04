@@ -83,6 +83,12 @@
   "rci_client_cookies": {
    "cookies": "array"
   },
+  "rci_client_delete_cookies": {
+   "removed": "number"
+  },
+  "rci_client_set_cookie": {},
+  "rci_websocket_send_kind": {},
+  "rci_websocket_close_with": {},
   "rci_client_options": {
    "options": "object"
   },

@@ -96,7 +96,11 @@ RciClient *rci_client_new(const char *profile);
  *                                  (curl_cffi's proxy_auth=, CURLOPT 10006);
  *                                  a userinfo in the proxy URL also works,
  *     "follow_redirects": true,     follow redirects (curl_cffi's default); false
- *                                  returns the first 3xx response as-is,
+ *                                  returns the first 3xx response as-is. A
+ *                                  CurlFollow name also works ("safe", "all",
+ *                                  "obeycode", "firstonly"); "firstonly" is
+ *                                  CURLFOLLOW_FIRSTONLY, applied to every
+ *                                  request this handle sends,
  *     "follow_safe": false,         with follows enabled, true also refuses a
  *                                  redirect whose target is private/loopback,
  *     "max_redirects": 30,         cap a followed chain at this many hops,
@@ -106,9 +110,11 @@ RciClient *rci_client_new(const char *profile);
  *                                  empty string does (curl_cffi's None),
  *     "split_cookies": false,
  *     "http1_only": false,
- *     "http_version": "2.0",       "1.1", "2.0", "2tls" (https only) or
- *                                  "2_prior_knowledge" (h2c); wins over http1_only.
- *                                  HTTP/1.0 and "3" are refused here.
+ *     "http_version": "2.0",       a handle's preference: "1.1", "2.0", "2tls"
+ *                                  (https only) or "2_prior_knowledge" (h2c).
+ *                                  "1.0" is refused here — a handle is rebuilt
+ *                                  around its own client, so ask for 1.0 per
+ *                                  request instead; "3" is refused too.
  *     "insecure": false,           skip TLS certificate and hostname checks
  *     "connect_timeout_ms": 5000,  bound connection establishment alone,
  *     "interface": "eth0",         bind outbound sockets to this interface,
@@ -337,6 +343,25 @@ char *rci_http3_get(const char *profile,
                     const char *host,
                     const char *path);
 
+/* Stream one HTTP/3 request: `head` fires once with the response fields and
+ * `chunk` for every DATA frame as it arrives, so a large H3 body never sits
+ * in memory whole. `handle` is a real handle whose preset carries a QUIC
+ * config; `addr`/`host` are the QUIC peer and authority; `method`,
+ * `headers_json` ([[name,value],...] or NULL) and `body` (NUL-terminated, or
+ * NULL) are the request. Returns the ordinary response JSON after the stream
+ * finishes; a non-zero `chunk` return aborts the read as an error. */
+/* @since ABI 5 (2026-12-04) */
+char *rci_http3_stream(RciClient *handle,
+                       const char *addr,
+                       const char *method,
+                       const char *host,
+                       const char *path,
+                       const char *headers_json,
+                       const char *body,
+                       RciHeadCallback head,
+                       RciChunkCallback chunk,
+                       void *userdata);
+
 /* ====================================================================== */
 /* WebSocket                                                              */
 /* ====================================================================== */
@@ -349,6 +374,19 @@ char *rci_http3_get(const char *profile,
 /* @since ABI 3 (2026-12-03) */
 char *rci_websocket_open(RciClient *handle, const char *url, const char *headers_json);
 
+/* Open a WebSocket with the full connection-level option set. `options_json`
+ * is NULL or {}: {"headers":[[n,v],...],"cookies":[[n,v],...],
+ * "auth":["user","pass"],"bearer":"token","params":[[k,v],...],
+ * "timeout_ms":30000,"interface":"eth0","proxy":"socks5://127.0.0.1:1",
+ * "proxy_auth":["u","p"],"protocols":["chat"],"max_message_size":1048576,
+ * "max_frame_size":4096,"read_buffer_size":n,"write_buffer_size":n,
+ * "max_write_buffer_size":n,"accept_unmasked_frames":true}. Unknown keys are
+ * rejected. Returns "{}" or {"error":"..."}. */
+/* @since ABI 5 (2026-12-04) */
+char *rci_websocket_open_with_options(RciClient *handle, const char *url,
+                                       const char *headers_json,
+                                       const char *options_json);
+
 /* Send one frame. `payload` is `length` bytes: a text frame must be valid
  * UTF-8, a binary frame is sent verbatim. `binary` non-zero sends a binary
  * message, 0 a text one (an empty text frame is allowed).
@@ -359,12 +397,62 @@ char *rci_websocket_send(RciClient *handle, void *payload, size_t length, int bi
 /* Receive the next frame, blocking until one arrives.
  * Returns {"kind":"text"|"binary"|"ping"|"pong"|"close","body":"...",
  * "body_is_text":true|false}; the body follows rci_request's rule (UTF-8 text
- * inline, anything else as lowercase hex). A closed stream is reported as
- * {"kind":"close","body":"","body_is_text":true}. Failure: {"error":"..."}. */
+ * inline, anything else as lowercase hex). A close frame also carries
+ * "close":{"code":n,"reason":"..."}; a stream that ended without one is
+ * reported as {"kind":"close","body":"","body_is_text":true} with no `close`
+ * object. Failure: {"error":"..."}. */
 /* @since ABI 3 (2026-12-03) */
 char *rci_websocket_recv(RciClient *handle);
 
-/* Close the socket, if any, and drop it. Returns "{}" or {"error":"..."}. */
+/* Callbacks for rci_websocket_open_with_callbacks / rci_websocket_run.
+ *
+ * on_open fires once after the handshake; on_message for every received frame
+ * (kind: 1 text, 2 binary, 3 ping, 4 pong, 5 close; bytes is the payload);
+ * on_error with an error's text; on_close once with the peer's close code and
+ * reason. All run on the thread that drives the socket. */
+typedef void (RciEventCallback)(void *userdata);
+typedef void (RciMessageCallback)(void *userdata, int kind,
+                                  const uint8_t *bytes, size_t length);
+typedef void (RciTextCallback)(void *userdata, const char *text);
+typedef void (RciCloseCallback)(void *userdata, uint16_t code,
+                                const char *reason);
+
+/* Open a WebSocket handshake with `rci_websocket_open_with_options`'s options
+ * plus a callback set. The callbacks are stored on the handle and run by
+ * rci_websocket_run (or by any later receive loop); on_open fires here.
+ * Returns "{}" or {"error":"..."}. */
+/* @since ABI 5 (2026-12-04) */
+char *rci_websocket_open_with_callbacks(RciClient *handle, const char *url,
+                                        const char *headers_json,
+                                        const char *options_json,
+                                        RciEventCallback on_open,
+                                        RciMessageCallback on_message,
+                                        RciTextCallback on_error,
+                                        RciCloseCallback on_close,
+                                        void *userdata);
+
+/* Drive the callback loop until the peer closes the socket, handing each frame
+ * to the callbacks registered at open (curl_cffi's run_forever). Returns "{}"
+ * once the socket closed, or {"error":"..."}. */
+/* @since ABI 5 (2026-12-04) */
+char *rci_websocket_run(RciClient *handle);
+
+/* Send one frame of any kind: `kind_json` is {"kind":"text"|"binary"|"ping"|
+ * "pong"}; an omitted kind is "text". `payload` is `length` bytes, and a text
+ * frame must be valid UTF-8. Returns "{}" or {"error":"..."}. */
+/* @since ABI 5 (2026-12-04) */
+char *rci_websocket_send_kind(RciClient *handle, void *payload, size_t length,
+                              const char *kind_json);
+
+/* Close the socket with an RFC 6455 code and reason, if any, and drop it.
+ * `code` 0 means the normal 1000; `reason` is UTF-8, or NULL for none.
+ * Returns "{}" or {"error":"..."}. */
+/* @since ABI 5 (2026-12-04) */
+char *rci_websocket_close_with(RciClient *handle, uint16_t code,
+                               const char *reason);
+
+/* Close the socket, if any, and drop it. Same as
+ * rci_websocket_close_with(handle, 1000, NULL). Returns "{}" or {"error":"..."}. */
 /* @since ABI 3 (2026-12-03) */
 char *rci_websocket_close(RciClient *handle);
 
@@ -378,7 +466,8 @@ char *rci_websocket_close(RciClient *handle);
  *                                        when the request or its preset adds
  *                                        it (curl_cffi's None); "" sends it empty
  *    "body":"...", "body_hex":false,     body as text, or lowercase hex bytes
- *    "params":[["k","v"], ...],          appended to the URL query
+ *    "params":[["k","v"], ...],          appended to the URL query,
+ *                                        percent-encoded unless "quote":false
  *    "json":{...},                       body + Content-Type: application/json
  *    "form":[["k","v"], ...],            urlencoded body
  *    "auth":["user","pass"],             Authorization: Basic
@@ -388,11 +477,22 @@ char *rci_websocket_close(RciClient *handle);
  *    "discard_cookies":true,             record Set-Cookie without keeping it
  *                                        (builds a derived client),
  *    "timeout_ms":30000,
- *    "allow_redirects":true|false|"safe",  overrides the handle's policy; "safe"
- *                                        follows GET/HEAD only (curl_cffi's mode)
- *    "max_redirects":10,                 a redirect cap (wins over the boolean)
+ *    "allow_redirects":true|false|"safe"|"all"|"obeycode"|"firstonly",
+ *                                        overrides the handle's policy. "safe"
+ *                                        follows GET/HEAD only (curl_cffi's
+ *                                        mode); "all"/"obeycode" are
+ *                                        CurlFollow's names for true (the
+ *                                        follower honours the status, 303 ->
+ *                                        GET); "firstonly" is
+ *                                        CURLFOLLOW_FIRSTONLY: the caller's
+ *                                        method applies to the first request
+ *                                        only, and a followed 301/302 drops it
+ *                                        for GET (curl's `http_ignorecustom`),
+ *                                        while a 307/308 replay keeps it.
+ *    "max_redirects":10,                 a redirect cap (wins over the boolean);
+ *                                        -1 is unlimited
  *    "http1_only":true,                  force HTTP/1.1 for this request
- *    "http_version":"2.0",               "1.1", "2.0" (h2c over cleartext),
+ *    "http_version":"2.0",               "1.0", "1.1", "2.0" (h2c over cleartext),
  *                                        "2tls" (https only) or
  *                                        "2_prior_knowledge" for this request
  *    "accept_encoding":"gzip, br",
@@ -437,8 +537,10 @@ char *rci_websocket_close(RciClient *handle);
  *                                request: the handle's codes, plus 30146
  *                                max receive speed. Unsupported codes are an
  *                                error, never a silent no-op,
- *    "files":[["name","v",null], ["f","<base64>",["a.txt","text/plain"]]],
- *                                        multipart form (curl_cffi's files=)
+ *    "files":[["name","v",null], ["f","<base64>",["a.txt","text/plain"]],
+ *             ["f","@/path/to/x.txt",["x.txt","text/plain"]]],
+ *                                        multipart form (curl_cffi's files=);
+ *                                        an "@path" value streams the file
  *    "ciphers":"...", "curves":"...", "extension_order":"...",  TLS lists
  *    "ech_config":"<base64 ECHConfigList>",  real Encrypted ClientHello for
  *                                        this request's next handshake
@@ -466,7 +568,8 @@ char *rci_websocket_close(RciClient *handle);
  *    "http3_header_order":"...",         HTTP/3 overrides for this request
  *    "quic_cid":"8", "initial_packet_number":7,
  *    "quic_transport_parameters":"ff00...",
- *    "http3":{"addr":"ip:port","host":null,"path":null,"fallback":false}}
+ *    "http3":{"addr":"ip:port","host":null,"path":null,"fallback":false,
+ *             "follow_redirects":false,"redirect_on_3xx":false}}
  *                                one exchange over QUIC. "fallback":true is
  *                                curl's CURL_HTTP_VERSION_V3 (curl_cffi's `v3`):
  *                                when the QUIC attempt fails the same request is
@@ -477,8 +580,14 @@ char *rci_websocket_close(RciClient *handle);
  * (a null value removes an emulated header), `body`/`body_hex`, `json`,
  * `form`, `cookies`, `auth`, `accept_encoding` and `referer` all apply. A
  * multipart `files` list and a per-request `ech_config` are rejected: send the
- * encoded body through `body`, and set ECH on the handle. `allow_redirects`
- * does not apply, because HTTP/3 answers one exchange.
+ * encoded body through `body`, and set ECH on the handle.
+ *
+ * HTTP/3 redirects: `"follow_redirects":true` follows a 3xx `Location` with a
+ * new QUIC exchange (at most the handle's redirect limit); a 303 drops the
+ * body and becomes GET. `"redirect_on_3xx":true` also follows a `Location` on
+ * any other status (curl_cffi's wrapped-redirect convention). The response's
+ * `history` and `redirect_count` list the hops followed, and `redirect_url` is
+ * the first `Location`.
  *
  * HTTP/3 and proxies: QUIC needs UDP, so only `socks5://` / `socks5h://` with an
  * IP host can carry it (UDP ASSOCIATE). The handle's `proxy`, the handle's
@@ -578,6 +687,21 @@ char *rci_client_options(RciClient *handle);
  * `expires` is a Unix time, 0 for a session cookie. */
 /* @since ABI 4 (2026-12-03) */
 char *rci_client_cookies(RciClient *handle);
+
+/* Add or replace one cookie in the jar:
+ * {"name":"sid","value":"abc","domain":"example.com","path":"/",
+ *  "secure":false,"http_only":false,"expires":0}
+ * `name` is required; `domain` defaults to "" (matches every host), `path`
+ * to "/". An entry with the same name, domain and path is replaced. Returns "{}"
+ * or {"error":"..."}. */
+/* @since ABI 5 (2026-12-04) */
+char *rci_client_set_cookie(RciClient *handle, const char *cookie_json);
+
+/* Remove cookies: {"name":"sid"} (every cookie with that name),
+ * {"name":"sid","domain":"e.com","path":"/"} (one exact key), or
+ * {"all":true} (the whole jar). Returns {"removed":n} or {"error":"..."}. */
+/* @since ABI 5 (2026-12-04) */
+char *rci_client_delete_cookies(RciClient *handle, const char *selector_json);
 
 /* ====================================================================== */
 /* Errors and memory                                                       */
