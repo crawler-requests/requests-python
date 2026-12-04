@@ -37,7 +37,7 @@ INTERNAL = {
     "rci_request_upload": "no curl_cffi surface; a file object is read whole, like data=BytesIO",
     # ABI 5 data plane: callbacks the engine can drive.
     "rci_websocket_open_with_callbacks": "the engine-side event loop; Python's run_forever drives the sync socket",
-    "rci_websocket_run": "same: run_forever is a Python loop over rci_websocket_recv",
+    "rci_websocket_run": "run_forever is a Python loop; a callback exception cannot cross into Rust",
     "rci_websocket_open_with_options": "handshake headers already travel through rci_websocket_open",
     "rci_http3_stream": "a streaming GET over QUIC; http3_get already answers one exchange",
     "rci_get": "Library.get (one-shot helper)",

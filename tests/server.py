@@ -60,6 +60,10 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/multi-line":
             # Two lines exercise Response.iter_lines.
             self._send(200, b"first\nsecond\n", content_type="text/plain")
+        elif path == "/latin1":
+            # A body that is not UTF-8 and names its charset.
+            self._send(200, "café".encode("latin-1"),
+                       content_type="text/plain; charset=latin-1")
         elif path == "/no-charset":
             # No charset in Content-Type, so `default_encoding` decides.
             self._send(200, b"hello from requests-core", content_type="text/plain")

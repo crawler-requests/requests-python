@@ -1033,3 +1033,12 @@ def test_session_cookie_set_reaches_the_engine_jar(server):
         session.cookies.set("added", "1", domain="127.0.0.1", path="/")
         names = {c["name"] for c in session.cookie_jar()}
         assert "added" in names
+
+
+def test_replacing_session_cookies_replaces_the_engine_jar_too(server):
+    with rc.Session() as session:
+        session.get(f"{server.base}/cookie")          # jar now has sid + theme
+        session.cookies = {"fresh": "1"}
+        assert {c["name"] for c in session.cookie_jar()} == {"fresh"}
+        echo = session.get(f"{server.base}/echo").json()["headers"]
+        assert "sid" not in (echo.get("cookie") or "")

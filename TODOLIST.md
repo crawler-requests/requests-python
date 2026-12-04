@@ -184,8 +184,11 @@
       `rci_websocket_close_with`）。`send(flags=PING)` 现在是 ping 帧而不是二进制帧，
       `close(code, reason)` 的码与原因真的发给对端。
 - [~] `rci_websocket_open_with_callbacks` / `rci_websocket_run`：引擎有个 Rust 事件
-      循环版；Python 侧仍是 `run_forever` 的同步 recv 循环（行为正确、实现简单，
-      接引擎版要把 Python 回调塞进 Rust，收益是少几次 FFI 往返，暂不做）。
+      循环版（回调期间 socket 放回槽位，**回调里 `ws.send(...)` 是真支持的**，
+      不持有锁）。仍不接的唯一实质理由：**Python 回调抛的异常穿不进 Rust**
+      （ctypes 吞掉，既不触发 on_error 也不停循环），而本包 `run_forever` 的
+      同步循环里回调异常会正常传播给调用者——接过来反而是行为退化。
+      要 Rust 感知，得新增一条「回调返回 int 表示继续/停止」的 ABI（append-only）。
 - [~] `rci_http3_stream`：HTTP/3 流式单发；`http3_get` 已覆盖一次交换。
 
 ## 线上指纹对齐（2026-12-04，tls.peet.ws 实测）

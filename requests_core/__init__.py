@@ -653,6 +653,32 @@ class Session:
     @cookies.setter
     def cookies(self, value: Any) -> None:
         self._cookies = value if isinstance(value, Cookies) else Cookies(value)
+        # Replacing the jar replaces the engine's too: the engine merges its
+        # own jar into every request, so leaving the old entries there would
+        # keep sending cookies the caller just cleared.
+        self._sync_cookies_to_engine()
+
+    def _sync_cookies_to_engine(self) -> None:
+        handle = getattr(self, "_handle", None)
+        jar = getattr(self, "_cookies", None)
+        if handle is None or jar is None:
+            return
+        self._attach_cookie_hook()
+        try:
+            handle.delete_cookies({"all": True})
+            for name in jar:
+                attrs = jar.attributes(name)
+                handle.set_cookie({
+                    "name": name, "value": jar.get(name),
+                    "domain": str(attrs.get("Domain") or ""),
+                    "path": str(attrs.get("Path") or "/"),
+                    "secure": bool(attrs.get("Secure")),
+                    "http_only": str(attrs.get("HttpOnly")) in ("True", "true")
+                    or attrs.get("HttpOnly") is True,
+                    "expires": int(attrs.get("Expires") or 0),
+                })
+        except Exception:  # noqa: BLE001 - a report-only mirror
+            pass
 
     def _cookie_hook(self, action: str, payload: dict[str, Any]) -> None:
         """Mirror a change to `session.cookies` into the engine's jar (ABI 5).
