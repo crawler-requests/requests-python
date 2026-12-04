@@ -117,14 +117,11 @@ class Response:
         self.http_version: int = _VERSION_NUMBERS.get(self._version_text.upper(), 0)
         self.reason: str = reply.get("reason") or _reason_phrases.get(self.status_code, "")
         self.ok: bool = bool(reply.get("ok", self.status_code < 400))
-        self.headers = CaseInsensitiveDict()
-        for name, value in reply.get("headers", []):
-            existing = self.headers.get(name)
-            # Multiple Set-Cookie values arrive as separate pairs; join others
-            # with a comma the way http.client does.
-            if existing is not None and name.lower() != "set-cookie":
-                value = f"{existing}, {value}"
-            self.headers[name] = value
+        # Every pair is kept: a header that appears twice (two Set-Cookie
+        # lines, or `X-Multi: first` + `X-Multi: second`) must stay two
+        # entries, so `get_list` sees both. `get`/`items` join them with a
+        # comma, which is curl_cffi's split between the two readings.
+        self.headers = CaseInsensitiveDict(reply.get("headers") or [])
         self._body_is_text: bool = bool(reply.get("body_is_text", True))
         self._body_text: str = reply.get("body", "") if self._body_is_text else ""
         self._body_bytes: bytes | None = None if self._body_is_text else bytes.fromhex(reply.get("body", ""))

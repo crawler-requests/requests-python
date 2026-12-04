@@ -869,3 +869,26 @@ def test_params_true_is_json_encoded(server):
 def test_base_url_uses_urljoin(server, base_path, relative, expected):
     with rc.Session(base_url=f"{server.base}{base_path}") as session:
         assert session.get(relative).url.endswith(expected)
+
+
+def test_repeated_response_headers_keep_both_readings(server):
+    """`get` joins repeated names; `get_list` and `raw` keep them apart."""
+    headers = rc.get(f"{server.base}/multi-header").headers
+    assert headers.get("x-multi") == "first, second"
+    assert headers.get_list("x-multi") == ["first", "second"]
+    assert headers.raw.count((b"x-multi", b"first")) == 1
+    # Two Set-Cookie lines stay two lines.
+    assert len(rc.get(f"{server.base}/cookie").headers.get_list("set-cookie")) == 2
+
+
+def test_setting_a_repeated_header_replaces_all_entries():
+    headers = rc.Headers([("A", "1"), ("A", "2")])
+    headers["A"] = "9"
+    assert dict(headers.items()) == {"a": "9"}
+    assert headers.raw == [(b"A", b"9")]
+
+
+def test_a_single_null_header_value_reads_as_none():
+    assert rc.Headers({"A": None}).get("A") is None
+    # Mixed null and real values join the way curl_cffi spells it.
+    assert rc.Headers([("A", "1"), ("A", None)]).get("A") == "1, None"

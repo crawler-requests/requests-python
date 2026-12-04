@@ -145,11 +145,26 @@ class CaseInsensitiveDict(MutableMapping):
 
     # -- MutableMapping -----------------------------------------------------
     def __getitem__(self, key: str) -> Optional[str]:
+        """One value for a name; repeated names are joined with ", ".
+
+        curl_cffi reads the key the same way (`headers.get("X-Multi")` on two
+        `X-Multi` lines gives "first, second"), while `get_list` keeps them
+        apart.
+        """
         wanted = key.lower().encode()
-        for _, lower_key, value in reversed(self._list):
+        found: list[str] = []
+        for _, lower_key, value in self._list:
             if lower_key == wanted:
-                return value.decode(self.encoding) if value is not None else None
-        raise KeyError(key)
+                found.append(value.decode(self.encoding) if value is not None else None)
+        if not found:
+            raise KeyError(key)
+        if len(found) == 1:
+            # A single null value (curl_cffi's `headers={"X": None}` before the
+            # engine acts on it) reads as None, not the string "None".
+            return found[0]
+        # Mixed null and real values join with the same spelling curl_cffi
+        # uses ("1, None").
+        return ", ".join(item if item is not None else "None" for item in found)
 
     def get(self, key: str, default: Any = None) -> Any:  # type: ignore[override]
         try:
@@ -158,13 +173,16 @@ class CaseInsensitiveDict(MutableMapping):
             return default
 
     def __setitem__(self, key: str, value: Any) -> None:
+        """Replace every entry of that name with the one new value.
+
+        curl_cffi does the same: after `headers["A"] = "9"` a list that had
+        two `A` entries has exactly one.
+        """
         wanted = key.lower().encode()
         encoded = _normalize_value(value, self._encoding)
-        for index, (_, lower_key, _) in enumerate(self._list):
-            if lower_key == wanted:
-                self._list[index] = (_normalize_key(key, False, self._encoding), lower_key, encoded)
-                return
-        self._list.append((_normalize_key(key, False, self._encoding), wanted, encoded))
+        kept = [entry for entry in self._list if entry[1] != wanted]
+        kept.append((_normalize_key(key, False, self._encoding), wanted, encoded))
+        self._list = kept
 
     def __delitem__(self, key: str) -> None:
         wanted = key.lower().encode()
