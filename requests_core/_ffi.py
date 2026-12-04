@@ -229,8 +229,10 @@ def _argument_type(spelling: str) -> Any:
     spelling = " ".join(spelling.split())
     if spelling in _CTYPES:
         return _CTYPES[spelling]
-    if (spelling.startswith("RciHeadCallback") or spelling.startswith("RciChunkCallback")
-            or spelling.startswith("RciReadCallback")):
+    # Every callback typedef the header declares: a C function pointer, which
+    # ctypes passes as an opaque handle (the Python callable is wrapped by the
+    # caller).
+    if spelling.startswith("Rci") and spelling.endswith("Callback"):
         return _FUNCTION_POINTER
     if spelling.startswith("const ") and spelling.endswith(" *"):
         if spelling[len("const "): -2].strip() == "char":

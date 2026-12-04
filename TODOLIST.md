@@ -174,6 +174,19 @@
 - 同时导出 `multipart=CurlMime` 与 `files=`（curl_cffi 的 `files=` 直接
   NotImplementedError）。
 
+## 线上指纹对齐（2026-12-04，tls.peet.ws 实测）
+
+对同一 profile（chrome146 / chrome136 / chrome150）同时跑两边，比较服务端回显：
+
+- [x] **HTTP/2 `akamai_fingerprint` 逐字相同**，`akamai_fingerprint_hash` 相同
+      （修复引擎两处：WINDOW_UPDATE 少 65535；Chrome 系预设缺伪头顺序 `m,a,s,p`）
+- [x] JA4 相同（现代反爬主要看 JA4）
+- [~] JA3 不同：Chrome 的 `permute_extensions(true)` 每次握手随机置换扩展顺序
+      （真实 Chrome 也这样做，libcurl-impersonate 不置换），所以 JA3 拼接哈希
+      必然不同。这是**更真实**而非缺陷。
+- [~] TLS GREASE 值（`0xbaba`/`0x5a5a` 等）与 ECH `config_id` 每次随机，
+      结构一致。属预期。
+
 ## 产品定位差异（不是缺陷，显式记录）
 
 - `impersonate` 的默认值：curl_cffi 默认 `None`（用 libcurl 自己的 ClientHello 和
