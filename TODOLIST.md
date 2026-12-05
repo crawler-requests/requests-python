@@ -52,6 +52,32 @@
 验证：`tests/test_gap_closure.py::test_every_curl_cffi_symbol_exists_at_every_level`
 与 `::test_every_curl_cffi_method_and_parameter_exists` 把结论固化成断言。
 
+## 封装层对齐（与 curl_cffi 的语义级差异）
+
+本轮按「行为/对象形状」逐项比对后修正的封装缺陷：
+
+- [x] **`Response.cookies` 来源**：与 curl_cffi 一样从响应的 `Set-Cookie` 解析
+      （`SimpleCookie`），所以裸 `Set-Cookie: sid=x` 的 `domain` 是空串，而不是
+      连接的主机名；会话 jar 仍折入引擎 jar，保住 HttpOnly/过期时间
+- [x] **请求级 `cookies=` 持久化**：与 `update_cookies_from_curl` 一致，合并进
+      会话 jar，后续请求继续发送；同名覆盖
+- [x] **非法头名丢弃而非致命**：非 RFC 7230 token（含空格/冒号）的头名只告警
+      一次并跳过，请求照常 200（curl 也是如此）；头值里的换行仍然拒绝（防头注入）
+- [x] **`Response.history` 元素是 `Response` 对象**，支持
+      `history[0].status_code`（curl_cffi 的 history 恒为空，其源码有 TODO）
+- [x] **`interface=` 接受 IP**：`CURLOPT_INTERFACE` 可传 `lo` / `127.0.0.1` /
+      `if!name`，引擎只绑定接口名，故 Python 层把 IPv4 解析成承载它的接口
+- [x] **`cert=` 文件缺失不再致命**：libcurl 只在 TLS 握手时才读，http 请求照常
+
+### 已知边界（引擎侧，不改）
+
+- `header_size` / `response_size` / `request_size` 在重定向链上 curl 累加整条链，
+  本包只报最后一段。引擎的 redirect log 只记 `status\turl`，要累加需在 policy
+  里记录每跳的字节数——统计类字段，用户极少依赖，暂不改引擎。
+- `request.headers` curl 留空（未填充），本包填了实际发送的 14 个头（超集）。
+- 非流式响应的 `iter_content` / `iter_lines` / `decode_unicode`：curl 抛
+  AssertionError / NotImplementedError，本包可用（超集）。
+
 ## 迁移成本：同一件事的多种写法都可用
 
 curl_cffi 用户不用改习惯，以下几种写法在本包都成立（均有 parametrised 测试）：
