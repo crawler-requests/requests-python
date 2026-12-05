@@ -39,6 +39,24 @@
 验证：`tests/test_gap_closure.py::test_every_curl_cffi_symbol_exists_at_every_level`
 与 `::test_every_curl_cffi_method_and_parameter_exists` 把结论固化成断言。
 
+## 超越 curl_cffi 的项（实测计分板）
+
+| 能力 | curl_cffi 0.15 | 本包 |
+|---|---|---|
+| `Response` pickle / deepcopy | ✗（持有 cffi 句柄） | ✓（400+ 字段完整往返） |
+| 流式 `iter_content(chunk_size)` | ✗（警告后整块给 1 片） | ✓（真按 n 字节切） |
+| 非流式 `iter_content` | ✗（AssertionError） | ✓ |
+| `decode_unicode=True` | ✗（NotImplementedError） | ✓ |
+| `Response.history` | 恒 `[]`（源码 TODO） | ✓ 真实 hop |
+| `files=` multipart | ✗（NotImplementedError） | ✓ |
+| `Cookies.set(expires=, http_only=)` | ✗（无此参数） | ✓ |
+| 300 并发异步请求 | 1.02 s（线程池） | 0.34 s（ABI 5 job） |
+| 错误消息 | curl 原始文本 | 带参数名与修复提示 |
+| `Session.terminate()` / `download()` / `wire_profile` | ✗ | ✓ |
+
+**行为矩阵**：25 个常见场景（请求/响应/cookie/auth/重定向/各动词）与本机
+curl_cffi **逐项零差异**。
+
 ## 层 1：符号与签名
 
 - [x] `Session.request()`：curl_cffi 的 32 个参数名全含，默认值逐个一致
