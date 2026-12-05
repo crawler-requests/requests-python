@@ -153,7 +153,19 @@ class InvalidJSONError(RequestException):
 
 
 class JSONDecodeError(InvalidJSONError, ValueError):
-    """A response body could not be parsed as JSON (a ValueError, as curl_cffi's)."""
+    """A response body could not be parsed as JSON (a ValueError, as curl_cffi's).
+
+    Carries ``pos``/``lineno``/``colno`` like stdlib's and orjson's decoder
+    errors, so code that reads the position keeps working.
+    """
+
+    def __init__(self, message: str = "", doc: str = "", pos: int = 0) -> None:
+        super().__init__(message)
+        self.msg = message
+        self.doc = doc
+        self.pos = pos
+        self.lineno = doc.count("\n", 0, pos) + 1
+        self.colno = pos - doc.rfind("\n", 0, pos)
 
 
 class RequestsWarning(Warning):

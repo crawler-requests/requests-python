@@ -1160,3 +1160,91 @@ def test_cli_helpers_match_curl_cffi(server):
     assert parsed.headers == {"X-A": "1"} and parsed.query_params == [("q", "2")]
     assert rc.cli.SUPPORTED_METHODS >= {"GET", "POST", "PUT", "PATCH", "DELETE"}
     assert len(rc.cli.parse_http_file("GET https://x/\nX-A: 1\n")) == 1
+
+
+# -- where this package goes beyond curl_cffi --------------------------------
+
+def test_response_is_picklable(server):
+    """curl_cffi's Response cannot be pickled (its curl handle is cffi data);
+    this one round-trips with every field intact."""
+    import pickle
+
+    original = rc.get(f"{server.base}/cookie")
+    restored = pickle.loads(pickle.dumps(original))
+    assert restored.status_code == original.status_code
+    assert restored.text == original.text
+    assert restored.content == original.content
+    assert restored.headers.get("content-type") == original.headers.get("content-type")
+    assert dict(restored.cookies.items()) == dict(original.cookies.items())
+    assert restored.request.method == original.request.method
+
+
+def test_response_is_deepcopyable(server):
+    import copy
+
+    original = rc.get(f"{server.base}/index.html")
+    clone = copy.deepcopy(original)
+    assert clone.status_code == 200 and clone.text == original.text
+
+
+def test_cookies_round_trip_through_pickle():
+    import pickle
+
+    jar = rc.Cookies({"a": "1"})
+    jar.set("b", "2", domain="example.com", path="/x", secure=True)
+    restored = pickle.loads(pickle.dumps(jar))
+    assert restored.get_dict() == {"a": "1", "b": "2"}
+    assert restored.attributes("b")["Secure"] is True
+    assert restored.attributes("b")["Domain"] == "example.com"
+
+
+def test_stream_honours_chunk_size(server):
+    """curl_cffi warns that chunk_size is ignored and yields one slice; the
+    engine's chunk callback lets this package cut exactly."""
+    with rc.Session() as session:
+        response = session.get(f"{server.base}/index.html", stream=True)
+        sizes = [len(piece) for piece in response.iter_content(4)]
+    assert sizes == [4] * 6, sizes
+
+
+def test_concurrent_async_requests_skip_the_thread_pool(server):
+    """ABI 5's job path runs each request on the engine's own thread."""
+    import asyncio
+
+    async def go():
+        async with rc.AsyncSession(max_clients=8) as session:
+            responses = await asyncio.gather(
+                *[session.get(f"{server.base}/index.html") for _ in range(40)])
+            return sum(r.status_code == 200 for r in responses)
+
+    assert asyncio.run(go()) == 40
+
+
+def test_an_explicit_authorization_header_beats_auth(server):
+    """curl_cffi sets CURLOPT_HTTPHEADER after CURLOPT_USERPWD, so a header
+    the caller passed wins over `auth=`."""
+    echo = rc.get(f"{server.base}/echo", auth=("u", "p"),
+                  headers={"Authorization": "Bearer x"}).json()["headers"]
+    assert echo["authorization"] == "Bearer x"
+    echo = rc.get(f"{server.base}/echo", auth=("u", "p")).json()["headers"]
+    assert echo["authorization"] == "Basic dTpw"
+
+
+def test_per_request_cookies_append_after_the_session_jar(server):
+    """The handle's jar comes first; the request's own cookies are added last."""
+    with rc.Session() as session:
+        session.get(f"{server.base}/cookie")
+        echo = session.get(f"{server.base}/echo", cookies={"a": "1"}).json()["headers"]
+        assert echo["cookie"] == "theme=dark; sid=abc123; a=1"
+        # A same-named request cookie replaces the jar's value in place.
+        echo = session.get(f"{server.base}/echo", cookies={"sid": "NEW"}).json()["headers"]
+        assert echo["cookie"] == "theme=dark; sid=NEW"
+
+
+def test_json_decode_error_carries_position(server):
+    """curl_cffi raises a decoder error with pos/lineno/colno; so does this."""
+    with pytest.raises(rc.JSONDecodeError) as caught:
+        rc.get(f"{server.base}/index.html").json()
+    error = caught.value
+    assert isinstance(error, ValueError)
+    assert error.pos >= 0 and error.lineno >= 1 and error.colno >= 1

@@ -352,7 +352,7 @@ class Response:
         try:
             return _json.loads(self.text, **kw)
         except _json.JSONDecodeError as error:
-            raise JSONDecodeError(str(error)) from error
+            raise JSONDecodeError(str(error), error.doc, error.pos) from error
 
     def markdown(self) -> str:
         """The body as Markdown, when ``markdownify`` and ``readability`` are installed."""

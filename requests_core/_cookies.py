@@ -57,6 +57,28 @@ class CurlMorsel:
         )
 
 
+def _cookie_record(cookie: Any) -> dict[str, Any]:
+    """A cookie as a plain dict (every attribute the jar keeps)."""
+    return {
+        "version": cookie.version, "name": cookie.name, "value": cookie.value,
+        "port": cookie.port, "port_specified": cookie.port_specified,
+        "domain": cookie.domain, "domain_specified": cookie.domain_specified,
+        "domain_initial_dot": cookie.domain_initial_dot, "path": cookie.path,
+        "path_specified": cookie.path_specified, "secure": cookie.secure,
+        "expires": cookie.expires, "discard": cookie.discard,
+        "comment": cookie.comment, "comment_url": cookie.comment_url,
+        "rest": dict(cookie._rest or {}), "rfc2109": cookie.rfc2109,
+    }
+
+
+def _cookies_from_records(records: list[dict[str, Any]]) -> "Cookies":
+    """Rebuild a :class:`Cookies` from :func:`_cookie_record` output."""
+    jar = Cookies()
+    for record in records:
+        jar.jar.set_cookie(Cookie(**record))
+    return jar
+
+
 def _ascii_scrub(value: str) -> str:
     """curl_cffi warns when a cookie value is not ASCII and strips control bytes."""
     return "".join(ch for ch in value if ch == " " or 0x20 < ord(ch) < 0x7F)
@@ -303,6 +325,14 @@ class Cookies(MutableMapping[str, str]):
             return self[name]
         except KeyError as exc:
             raise AttributeError(name) from exc
+
+    def __reduce__(self) -> Any:
+        """Pickle as the list of cookies: the jar's lock is not picklable.
+
+        curl_cffi's `Cookies` cannot be pickled at all (its jar holds a lock
+        too); this one can, which is what makes a whole `Response` picklable.
+        """
+        return (_cookies_from_records, ([_cookie_record(c) for c in self.jar],))
 
     def __repr__(self) -> str:
         inner = ", ".join(f"<Cookie {c.name}={c.value} for {c.domain} />" for c in self.jar)

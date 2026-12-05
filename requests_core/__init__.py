@@ -1090,11 +1090,22 @@ class Session(BaseSession):
             max_filesize = _response_limit(max_filesize)
         if max_filesize is None:
             max_filesize = self.max_filesize
+        # The session jar first, then this request's own cookies: curl_cffi
+        # adds the per-request ones to the handle's jar last, so they end up
+        # first in the (reversed) Cookie header — and a same-named request
+        # cookie replaces the jar's.
         jar_cookies = _jar_cookies_for(self.cookies.jar, url)
+        request_cookies = _cookie_pairs(cookies, url)
         if jar_cookies:
-            cookies = {**jar_cookies, **_cookie_pairs(cookies, url)}
+            # `encode_cookie_header` emits last-in-first-out, so the request's
+            # own cookies go at the front of the mapping to appear last in the
+            # header, as curl_cffi's jar appends them last.
+            combined = dict(request_cookies)
+            for name, value in jar_cookies.items():
+                combined.setdefault(name, value)
+            cookies = combined
         elif cookies is not None:
-            cookies = _cookie_pairs(cookies, url)
+            cookies = request_cookies
 
         response = None
         last_error: ResponseError | None = None
@@ -1210,7 +1221,9 @@ class Session(BaseSession):
             headers["cookie"] = encode_cookie_header(cookies)
         if auth is not None:
             user, password = (auth if isinstance(auth, (tuple, list)) else (auth, None))
-            headers["authorization"] = encode_basic_auth(user, password)
+            # An explicit Authorization header the caller passed wins over
+            # `auth=` (curl_cffi: CURLOPT_HTTPHEADER is set after CURLOPT_USERPWD).
+            headers.setdefault("authorization", encode_basic_auth(user, password))
 
         multipart = False
         if files is not None:
