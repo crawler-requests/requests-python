@@ -237,7 +237,8 @@ def test_response_fields(server):
     assert r.version_text in ("HTTP/1.1", "HTTP/2.0")
     assert r.reason == "OK"
     assert r.url.endswith("/echo")
-    assert r.raw == b""
+    # curl_cffi leaves `raw` None until a stream is attached.
+    assert r.raw is None
 
 
 def test_response_text_and_content_text(server):

@@ -153,7 +153,9 @@ class Response:
         self.infos: dict[str, Any] = {}
         self.default_encoding: Any = "utf-8"
         self._explicit_encoding: str | None = None
-        self.raw = b""
+        # requests carries `Response.raw`; curl_cffi leaves it None until a
+        # stream is attached, so it starts as None here too.
+        self.raw: Any = None
         # A live body source for `stream=True`: chunks arrive as the engine
         # reads them, and `iter_content` yields them without waiting for the
         # whole body. `content` drains it, so both shapes still agree.
@@ -281,6 +283,11 @@ class Response:
         if hasattr(self, "_text"):
             raise ValueError("Cannot set encoding after text has been accessed")
         self._resolved_encoding = value
+        # A body the engine already decoded as UTF-8 has to be re-decoded with
+        # the new codec, or `text` would keep the engine's rendering.
+        if self._body_is_text:
+            self._body_is_text = False
+            self._body_text = ""
 
     @property
     def text(self) -> str:

@@ -1248,3 +1248,18 @@ def test_json_decode_error_carries_position(server):
     error = caught.value
     assert isinstance(error, ValueError)
     assert error.pos >= 0 and error.lineno >= 1 and error.colno >= 1
+
+
+def test_raw_is_none_until_streamed(server):
+    """curl_cffi's Response.raw is None on a buffered response."""
+    assert rc.get(f"{server.base}/index.html").raw is None
+
+
+def test_assigning_encoding_re_decodes_text(server):
+    """The engine decodes UTF-8 already; setting `encoding` re-decodes the bytes."""
+    response = rc.get(f"{server.base}/index.html")
+    response.encoding = "utf-16"
+    # Bytes reinterpreted as UTF-16 give different characters than the
+    # engine's UTF-8 rendering — proof the body was re-decoded.
+    assert response.text != "hello from requests-core"
+    assert response.content == b"hello from requests-core"

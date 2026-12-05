@@ -36,7 +36,7 @@ from ._cookies import Cookies, CurlMorsel
 from ._encode import (curl_style_boundary, encode_basic_auth, encode_cookie_header,
                       encode_form, encode_multipart)
 from ._fingerprints import ExtraFingerprints, RetryStrategy
-from ._structures import Headers
+from ._structures import CaseInsensitiveDict, Headers
 from ._exceptions import (CertificateVerifyError, ChunkedEncodingError, ConnectTimeout,
                           CurlCffiWarning,
                           ConnectionError, ContentDecodingError, CookieConflict, CurlError,
@@ -97,6 +97,7 @@ __all__ = [
     "WebSocket",
     "AsyncSession",
     "Headers",
+    "CaseInsensitiveDict",
     "ExtraFingerprints",
     "RetryStrategy",
     "request",
@@ -2978,7 +2979,8 @@ _reexport_submodule(_websockets_module, [
 ])
 _reexport_submodule(utils, ["Cookies", "CurlCffiWarning", "CurlFollow", "CurlHttpVersion",
                             "CurlMime", "CurlOpt", "CurlSslVersion", "ExtraFingerprints",
-                            "Headers", "ImpersonateError", "InvalidURL", "NotSetType",
+                            "Headers",
+    "CaseInsensitiveDict", "ImpersonateError", "InvalidURL", "NotSetType",
                             "Request"])
 _reexport_submodule(cookies, ["CurlCffiWarning"])
 _reexport_submodule(impersonate, ["CurlCffiWarning", "CurlOpt", "CurlSslVersion"])

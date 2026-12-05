@@ -43,7 +43,7 @@ def _normalize_value(value: Any, encoding: Optional[str] = None) -> Optional[byt
     return str(value).encode(encoding or "latin-1")
 
 
-class CaseInsensitiveDict(MutableMapping):
+class Headers(MutableMapping):
     """A case-insensitive, multi-valued header mapping (curl_cffi's ``Headers``).
 
     Keys remember the case of the last write; lookups ignore case. Repeated
@@ -54,7 +54,7 @@ class CaseInsensitiveDict(MutableMapping):
     def __init__(self, headers: Any = None, encoding: Optional[str] = None) -> None:
         self._list: list[tuple[bytes, bytes, Optional[bytes]]] = []
         self._encoding = encoding
-        if isinstance(headers, CaseInsensitiveDict):
+        if isinstance(headers, Headers):
             # Read through the *method*, not the attribute: `encoding` is a
             # property on this class and a slot on curl_cffi's.
             self._list = list(headers._list)
@@ -219,11 +219,11 @@ class CaseInsensitiveDict(MutableMapping):
 
     def __eq__(self, other: Any) -> bool:
         if isinstance(other, Mapping):
-            return dict(self.items()) == dict(CaseInsensitiveDict(other).items())
+            return dict(self.items()) == dict(Headers(other).items())
         return NotImplemented
 
-    def copy(self) -> "CaseInsensitiveDict":
-        return CaseInsensitiveDict(self)
+    def copy(self) -> "Headers":
+        return Headers(self)
 
     def __repr__(self) -> str:
         """curl_cffi's form: the class name, original key case, sensitive
@@ -239,4 +239,5 @@ class CaseInsensitiveDict(MutableMapping):
         return f"Headers({as_list!r}{encoding_str})"
 
 
-Headers = CaseInsensitiveDict
+CaseInsensitiveDict = Headers
+"""The requests-style name for :class:`Headers` (the same class)."""
