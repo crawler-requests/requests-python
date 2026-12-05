@@ -39,6 +39,24 @@
 验证：`tests/test_gap_closure.py::test_every_curl_cffi_symbol_exists_at_every_level`
 与 `::test_every_curl_cffi_method_and_parameter_exists` 把结论固化成断言。
 
+## 迁移成本：同一件事的多种写法都可用
+
+curl_cffi 用户不用改习惯，以下几种写法在本包都成立（均有 parametrised 测试）：
+
+| 场景 | 支持的写法 |
+|---|---|
+| 供给 cookie | `Session(cookies={...})`、`session.cookies = {...}`、`session.cookies["k"]=v`、`session.cookies.update({...})`、传 `CookieJar` |
+| 供给 header | `headers={...}`、`headers=Headers(...)`、`headers=[("K","V")]`、`session.headers.update(...)`、`session.headers["k"]=v` |
+| 供给 params | 构造器 `params=`、`session.params = {...}`、逐请求、dict、list of pairs、覆盖已有 query |
+| 认证 | `auth=(u,p)` 构造器 / 赋值 / 逐请求；显式 `Authorization` 头优先 |
+| 超时 | `timeout=5`、`timeout=(connect, read)`、`timeout=None` |
+| 指定预设 | `impersonate="chrome146"`、`impersonate=BrowserType.chrome146`、`session.impersonate = ...` |
+| 发流式请求 | `with session.stream(...)`、`get(stream=True)`、`request(stream=True)` |
+| 请求动词 | 模块级 `get/post/...` 与 `Session(...).get/...` 等价；`request("get", ...)` 小写也认 |
+
+会话默认属性形状也对齐（`params is None`、`proxies == {}`、`retry` 是 `RetryStrategy`）。
+`Session.request` 的 34 个关键字全部经 `session.get()` / 模块动词透传。
+
 ## 超越 curl_cffi 的项（实测计分板）
 
 | 能力 | curl_cffi 0.15 | 本包 |

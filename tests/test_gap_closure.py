@@ -1342,3 +1342,43 @@ def test_every_way_to_pass_headers(server, headers):
     with rc.Session() as session:
         echo = session.get(f"{server.base}/echo", headers=headers).json()["headers"]
     assert echo["x-h"] == "1"
+
+
+def test_every_way_to_send_a_stream(server):
+    """`with session.stream(...)`, `get(stream=True)` and `request(stream=True)`
+    all work, as in curl_cffi."""
+    with rc.Session() as session:
+        with session.stream("GET", f"{server.base}/index.html") as response:
+            assert response.status_code == 200
+        response = session.get(f"{server.base}/index.html", stream=True)
+        assert response.status_code == 200
+        assert session.request("GET", f"{server.base}/index.html", stream=True).status_code == 200
+
+
+@pytest.mark.parametrize("form", ["string", "enum", "session_level"])
+def test_every_way_to_name_a_preset(server, form):
+    with rc.Session() as session:
+        if form == "string":
+            echo = rc.get(f"{server.base}/echo", impersonate="chrome146").json()["headers"]
+        elif form == "enum":
+            echo = rc.get(f"{server.base}/echo", impersonate=rc.BrowserType.chrome146).json()["headers"]
+        else:
+            session.impersonate = "chrome146"
+            echo = session.get(f"{server.base}/echo").json()["headers"]
+    assert "Chrome/146" in echo["user-agent"]
+
+
+def test_every_request_keyword_passes_through_the_verbs(server):
+    """All 34 curl_cffi request keywords reach `session.get()` (no TypeError)."""
+    import inspect
+
+    theirs = [p for p in inspect.signature(curl.Session.request).parameters
+              if p not in ("self", "method", "url")]
+    with rc.Session() as session:
+        for name in theirs:
+            try:
+                session.get(f"{server.base}/index.html", **{name: None})
+            except TypeError as error:
+                assert name not in str(error), f"{name} rejected: {error}"
+            except Exception:  # noqa: BLE001 - a bad value may raise; only TypeError counts
+                pass
