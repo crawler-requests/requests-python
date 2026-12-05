@@ -8,7 +8,8 @@
 
 ## 层 0：符号全量对齐（"curl_cffi 有的必须有"）
 
-以本机 curl_cffi 0.15 为准，15 组模块逐一比对后**零缺失**：
+以本机 curl_cffi 0.15 为准，**17 组模块**逐一比对后**零缺失**
+（含 `aio`、`const`、`curl`、`cli`、`__version__` 与全部 `requests.*` 子模块）：
 
 - [x] 包级：`Curl` / `AsyncCurl` / `ffi` / `CurlError` / `__version__` /
       `CurlCffiWarning` / `BaseSession` / `CurlMorsel` / `BaseSessionParams` /
@@ -28,7 +29,19 @@
 - [x] 子模块按 curl_cffi 的做法 re-export 顶层名（`session`/`cookies`/`headers`/
       `models`/`utils`/`websockets`/`impersonate`）
 - [x] **异常层次与 curl_cffi 一致**：`RequestException → CurlError → OSError`，
-      所以 `except OSError` / `except CurlError` 都能接住请求错误
+      所以 `except OSError` / `except CurlError` 都能接住请求错误；
+      `IncompleteRead → HTTPError`、`InvalidProxyURL → InvalidURL` 也已对齐
+- [x] **`requests_core.aio`**：`AsyncCurl`、`CURLMSG_*`/`CURLPIPE_*`/`CURL_CSELECT_*`/
+      `CURL_POLL_*`/`CURL_SOCKET_*`（libcurl 原值）、`get_selector`、
+      `socket_function`/`timer_function` 回调桩
+- [x] **`requests_core.const`**：九个枚举（值逐个相同）
+- [x] **httpie 风格 CLI**：`requests-core get URL Header:V param==v field=v
+      field:=json @file +cookie=v`、`--json/--form/--multipart`、
+      `--headers/--body/--verbose/--download/-o`、`--http1.1/--http2/--http3`、
+      `--impersonate`、`run FILE`、`doctor`；`pip install` 同时注册 `curl-cffi`
+      命令名，旧脚本不用改
+- [x] **`Session.executor`**：真实的 `ThreadPoolExecutor(max_workers=32)`，
+      随会话关闭
 
 - [x] **九个 curl 枚举逐项相同**（成员与数值都对）：`CurlOpt`（341 项）、
       `CurlInfo`（71）、`CurlMOpt`、`CurlFollow`、`CurlHttpVersion`、
