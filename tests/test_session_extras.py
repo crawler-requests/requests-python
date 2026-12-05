@@ -73,7 +73,7 @@ def test_per_request_retry_overrides_session():
 
 def test_session_raise_for_status_default(server):
     with rc.Session(raise_for_status=True) as session:
-        with pytest.raises(rc.HTTPStatusError):
+        with pytest.raises(rc.HTTPError):
             session.get(f"{server.base}/status/404")
 
 
@@ -84,7 +84,7 @@ def test_per_request_raise_for_status_false_overrides(server):
 
 
 def test_module_request_raise_for_status(server):
-    with pytest.raises(rc.HTTPStatusError):
+    with pytest.raises(rc.HTTPError):
         rc.get(f"{server.base}/status/500", raise_for_status=True)
 
 
