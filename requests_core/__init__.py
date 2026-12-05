@@ -646,7 +646,9 @@ class Session(BaseSession):
         # takes effect on the next call, exactly as curl_cffi behaves.
         self.headers = Headers(_header_pairs(headers))
         self.auth = tuple(auth) if isinstance(auth, (tuple, list)) else auth
-        self.params = dict(params or {})
+        # curl_cffi keeps `params` as given (None when not given); the request
+        # path guards every use with a truthiness test.
+        self.params = dict(params) if params else None
         self.verify = verify
         self.timeout = timeout
         self.allow_redirects = allow_redirects
@@ -687,7 +689,8 @@ class Session(BaseSession):
         elif proxy:
             self.proxies = _proxies_mapping(proxy)
         else:
-            self.proxies = None
+            # curl_cffi's BaseSession initialises `proxies` to {} (not None).
+            self.proxies = {}
         self.proxy_auth = proxy_auth
         # The handle is built from the *current* attribute set, not from the
         # earlier `options` dict: `curl_options`, `cache`, `dns`, `debug` and

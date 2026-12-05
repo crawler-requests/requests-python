@@ -1294,3 +1294,51 @@ def test_json_serialisation_failure_is_a_value_error(server):
 def test_data_rejects_an_unsupported_type(server):
     with pytest.raises(TypeError, match="data must be dict/list/tuple"):
         rc.post(f"{server.base}/echo", data=123)
+
+
+# -- every way a curl_cffi user writes the same thing -------------------------
+
+def test_session_default_attribute_shapes_match_curl_cffi():
+    """`params` is None and `proxies` is {} by default, as curl_cffi's are."""
+    with rc.Session() as session:
+        assert session.params is None
+        assert session.proxies == {}
+        assert session.headers == rc.Headers()
+        assert type(session.retry).__name__ == "RetryStrategy"
+        assert session.max_redirects == 30 and session.timeout == 30
+        assert session.curl_infos == [] and session.curl_options == {}
+
+
+@pytest.mark.parametrize("how", ["ctor", "assign", "setitem", "update", "jar"])
+def test_every_way_to_seed_cookies(server, how):
+    """curl_cffi accepts a dict, a CookieJar, assignment and item writes; each
+    must reach the request."""
+    import http.cookiejar as cj
+
+    with rc.Session() as session:
+        if how == "ctor":
+            session.cookies.update({"a": "1"})
+        elif how == "assign":
+            session.cookies = {"a": "1"}
+        elif how == "setitem":
+            session.cookies["a"] = "1"
+        elif how == "update":
+            session.cookies.update({"a": "1"})
+        else:
+            jar = cj.CookieJar()
+            jar.set_cookie(cj.Cookie(0, "a", "1", None, False, "", False, False, "/",
+                                     True, False, None, True, None, None, {}, False))
+            session.cookies = jar
+        echo = session.get(f"{server.base}/echo").json()["headers"]
+        assert echo["cookie"] == "a=1"
+
+
+@pytest.mark.parametrize("headers", [
+    {"X-H": "1"},
+    rc.Headers({"X-H": "1"}),
+    [("X-H", "1")],
+])
+def test_every_way_to_pass_headers(server, headers):
+    with rc.Session() as session:
+        echo = session.get(f"{server.base}/echo", headers=headers).json()["headers"]
+    assert echo["x-h"] == "1"
