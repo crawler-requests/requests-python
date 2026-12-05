@@ -314,9 +314,10 @@ class Response:
             elif not self.content:
                 self._text = ""
             elif self._binary_needs_encoding():
-                # curl_cffi/requests: a non-UTF-8 body has no encoding to
-                # decode with until the caller names one.
-                raise BinaryBodyError("binary body; use Response.content or set resp.encoding")
+                # curl_cffi decodes with the resolved encoding and
+                # errors="replace", so a binary body yields U+FFFD rather than
+                # raising; matching that keeps a caller's `.text` working.
+                self._text = self.content.decode(self.encoding, errors="replace")
             else:
                 try:
                     self._text = self.content.decode(self.encoding, errors="replace")
@@ -376,9 +377,12 @@ class Response:
         return markdownify.markdownify(f"<h1>{title}</h1><main>{summary}</main>")
 
     def raise_for_status(self) -> None:
-        """Raise :class:`HTTPStatusError` (a subclass of curl_cffi's ``HTTPError``)."""
+        """Raise curl_cffi's ``HTTPError`` for a 4xx/5xx response."""
         if not self.ok:
-            raise HTTPStatusError(f"HTTP Error {self.status_code}: {self.reason}", response=self)
+            # curl_cffi raises HTTPError itself; raising the base keeps
+            # `type(error).__name__` equal for a caller that switches on it.
+            raise HTTPError(f"HTTP Error {self.status_code}: {self.reason}",
+                            response=self)
 
     def close(self) -> None:
         """Close the streaming connection, dropping any unread body.

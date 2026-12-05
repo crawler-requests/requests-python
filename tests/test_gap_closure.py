@@ -328,13 +328,15 @@ def test_response_encoding_is_settable_before_text(server):
     assert response.encoding == "latin-1"
 
 
-def test_response_binary_text_names_the_way_out(server):
+def test_response_binary_text_uses_replacement_characters(server):
+    """curl_cffi decodes a binary body with errors="replace" (U+FFFD), it does
+    not raise; `.content` stays the exact bytes."""
     from tests.server import BINARY
 
     response = rc.get(f"{server.base}/binary")
     assert response.content == BINARY
-    with pytest.raises(ValueError, match="binary body"):
-        _ = response.text
+    assert "\ufffd" in response.text
+    assert response.text.startswith("\x00\x01\x02")
 
 
 def test_response_cookies_are_a_cookies_mapping(server):
@@ -1548,3 +1550,20 @@ def test_response_request_headers_is_a_headers(server):
     request = rc.get(f"{server.base}/echo", headers={"X-T": "1"}).request
     assert isinstance(request.headers, rc.Headers)
     assert request.headers.get("x-t") == "1"
+
+
+def test_raise_for_status_raises_curls_http_error(server):
+    """curl_cffi raises HTTPError itself; the class name must match."""
+    with pytest.raises(rc.HTTPError) as caught:
+        rc.get(f"{server.base}/status/404").raise_for_status()
+    assert type(caught.value).__name__ == "HTTPError"
+    assert caught.value.response.status_code == 404
+
+
+def test_binary_body_text_uses_replacement_characters(server):
+    """curl_cffi decodes with errors="replace" instead of raising."""
+    from tests.server import BINARY
+
+    response = rc.get(f"{server.base}/binary")
+    assert response.content == BINARY
+    assert "�" in response.text

@@ -155,10 +155,11 @@ def test_get_text_and_headers(server):
 
 
 def test_binary_body_decodes(server):
+    # curl_cffi decodes a binary body with errors="replace": the undecodable
+    # bytes become U+FFFD, so `.text` works and `.content` stays exact.
     r = rc.get(f"{server.base}/binary")
     assert r.content == BINARY
-    with pytest.raises(ValueError):
-        _ = r.text
+    assert "\ufffd" in r.text
 
 
 def test_json_body_object(server):
@@ -221,7 +222,7 @@ def test_session_cookies_are_carried_between_requests(server):
 def test_raise_for_status(server):
     r = rc.get(f"{server.base}/status/404")
     assert r.status_code == 404
-    with pytest.raises(rc.HTTPStatusError):
+    with pytest.raises(rc.HTTPError):
         r.raise_for_status()
 
 

@@ -248,14 +248,12 @@ def test_response_text_and_content_text(server):
     assert r.encoding == "utf-8"
 
 
-def test_response_binary_content_and_text_raise(server):
-    # curl_cffi semantics: a text-mode conversion of a binary body is the
-    # caller's explicit choice, so text raises (invalid UTF-8 guard) until the
-    # caller sets an encoding; content always returns the bytes.
+def test_response_binary_content_and_text(server):
+    # curl_cffi decodes with errors="replace", so `text` gives U+FFFD for the
+    # undecodable bytes; `content` always returns the exact bytes.
     r = rc.get(f"{server.base}/binary")
     assert r.content == BINARY
-    with pytest.raises(ValueError):
-        _ = r.text
+    assert "\ufffd" in r.text
 
 
 def test_response_json(server):
@@ -283,7 +281,7 @@ def test_response_ok_and_bool(server):
 
 def test_response_raise_for_status_4xx_and_5xx(server):
     for path in ("/status/404", "/status/500"):
-        with pytest.raises(rc.HTTPStatusError):
+        with pytest.raises(rc.HTTPError):
             rc.get(f"{server.base}{path}").raise_for_status()
 
 
