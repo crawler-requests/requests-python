@@ -275,6 +275,10 @@ def _header_pairs(headers: Mapping[str, Any] | Iterable[Sequence[str]] | None) -
     items = headers.items() if isinstance(headers, Mapping) else headers
     pairs = []
     for name, value in items:
+        if not isinstance(name, (str, bytes)):
+            raise InvalidHeader(f"header name {name!r} must be str or bytes, not {type(name).__name__}")
+        if value is not None and not isinstance(value, (str, bytes, int)):
+            raise InvalidHeader(f"header {name!r} value {value!r} must be str, bytes or int")
         text_name = str(name)
         if not text_name or any(char in text_name for char in _BAD_HEADER_CHARS):
             raise InvalidHeader(f"invalid header name {text_name!r}")
@@ -1125,6 +1129,10 @@ class Session(BaseSession):
                                                 cookies=cookies, auth=auth,
                                                 allow_redirects=allow_redirects,
                                                 max_redirects=max_redirects)
+            except ImpersonateError:
+                # A bad preset is a configuration error, not a transient one:
+                # re-raising keeps the type curl_cffi raises.
+                raise
             except RequestException as error:
                 # A transport error is what a retry is for; a ValueError (bad
                 # arguments) must still propagate immediately.
@@ -1247,7 +1255,10 @@ class Session(BaseSession):
                 # body it puts on the wire has no whitespace.
                 body = _json.dumps(json, separators=(",", ":"))
             except (TypeError, ValueError) as error:
-                raise InvalidJSONError(f"json= could not be serialised: {error}") from error
+                # JSONDecodeError is both InvalidJSONError and ValueError, which
+                # is what curl_cffi raises when dumps() fails (a circular body
+                # is a plain ValueError there).
+                raise JSONDecodeError(f"json= could not be serialised: {error}") from error
             headers["content-type"] = "application/json"
         elif data is not None:
             if body is not None:
@@ -1261,11 +1272,14 @@ class Session(BaseSession):
                 # Content-Type the caller left.
                 body = data.read()
                 headers.setdefault("content-type", "application/x-www-form-urlencoded")
-            else:
+            elif isinstance(data, (bytes, bytearray, memoryview, str)):
                 body = data
                 # libcurl's default for POSTFIELDS, which is what curl_cffi's
                 # `data=str|bytes` ends up sending.
                 headers.setdefault("content-type", "application/octet-stream")
+            else:
+                raise TypeError(
+                    f"data must be dict/list/tuple, str, BytesIO or bytes, not {type(data).__name__}")
         return headers, body, multipart
 
     def _build_and_send(self, method: str, url: str, *, headers, body, json, data, files,

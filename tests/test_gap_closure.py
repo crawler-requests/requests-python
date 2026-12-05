@@ -1263,3 +1263,34 @@ def test_assigning_encoding_re_decodes_text(server):
     # engine's UTF-8 rendering — proof the body was re-decoded.
     assert response.text != "hello from requests-core"
     assert response.content == b"hello from requests-core"
+
+
+def test_an_unknown_request_level_preset_is_impersonate_error(server):
+    """curl_cffi raises ImpersonateError, not a generic RequestException."""
+    with pytest.raises(rc.ImpersonateError, match="chrome99999"):
+        rc.get(f"{server.base}/index.html", impersonate="chrome99999")
+
+
+def test_a_non_string_header_is_refused(server):
+    """curl_cffi raises AttributeError from .encode(); the message here names
+    the header, and the value must be str/bytes/int."""
+    with pytest.raises(rc.InvalidHeader, match="must be str or bytes"):
+        rc.get(f"{server.base}/index.html", headers={1: "x"})
+    with pytest.raises(rc.InvalidHeader, match="must be str, bytes or int"):
+        rc.get(f"{server.base}/index.html", headers={"X": [1, 2]})
+    # None still means "remove this header", and int is encoded.
+    assert rc.get(f"{server.base}/echo", headers={"X": 1}).json()["headers"]["x"] == "1"
+
+
+def test_json_serialisation_failure_is_a_value_error(server):
+    """curl_cffi raises a plain ValueError when json.dumps fails (a circular
+    body); ours carries the same ValueError ancestry and a named message."""
+    body: dict = {}
+    body["self"] = body
+    with pytest.raises(ValueError, match="could not be serialised"):
+        rc.post(f"{server.base}/echo", json=body)
+
+
+def test_data_rejects_an_unsupported_type(server):
+    with pytest.raises(TypeError, match="data must be dict/list/tuple"):
+        rc.post(f"{server.base}/echo", data=123)

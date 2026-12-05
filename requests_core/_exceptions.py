@@ -105,7 +105,13 @@ class InvalidSchema(RequestException):
 
 
 class InvalidHeader(RequestException):
-    """A header name or value is not acceptable."""
+    """A header name or value is not acceptable.
+
+    curl_cffi surfaces this as a bare ``AttributeError`` from ``.encode()``; the
+    message here names the offending header instead. (It cannot also subclass
+    ``AttributeError``: ``RequestException`` is an ``OSError`` and the two
+    layouts conflict.)
+    """
 
 
 class RetryError(RequestException):
@@ -149,7 +155,12 @@ class UnrewindableBodyError(RequestException):
 
 
 class InvalidJSONError(RequestException):
-    """A JSON body could not be built."""
+    """A JSON body could not be built.
+
+    ``JSONDecodeError`` below also subclasses ``ValueError`` (curl_cffi raises
+    a ValueError for a body that cannot be serialised); the serialisation
+    failure itself raises ``InvalidJSONError`` with a named message.
+    """
 
 
 class JSONDecodeError(InvalidJSONError, ValueError):
@@ -248,6 +259,9 @@ def classify(message: str, url: str | None = None) -> tuple[int, type[RequestExc
     curl error code and the same exception class curl_cffi would raise.
     """
     text = (message or "").lower()
+    # A bad preset name is curl_cffi's ImpersonateError, not a transport error.
+    if "unknown profile" in text or "impersonat" in text:
+        return 0, ImpersonateError
     for needle, (code, cls) in _CURL_CODES.items():
         if needle in text:
             return code, cls
