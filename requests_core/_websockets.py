@@ -62,7 +62,6 @@ class CurlWsFlag(IntEnum):
     CLOSE = 1 << 3
     PING = 1 << 4
     OFFSET = 1 << 5
-    PONG = 1 << 4  # a pong is a ping flag in libcurl's frame API
 
 
 @dataclass

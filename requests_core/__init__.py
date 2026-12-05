@@ -2975,6 +2975,8 @@ from . import utils as utils              # noqa: E402,F401
 from . import websockets as websockets    # noqa: E402,F401
 from . import cli as cli                  # noqa: E402,F401
 from . import curl as curl                # noqa: E402,F401
+from . import aio as aio                  # noqa: E402,F401
+from . import const as const              # noqa: E402,F401
 
 
 # ---------------------------------------------------------------------------

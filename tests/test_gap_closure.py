@@ -1077,7 +1077,7 @@ def test_every_curl_cffi_symbol_exists_at_every_level():
         "BytesIO", "ThreadPoolExecutor", "timedelta", "suppress", "contextmanager",
         "asynccontextmanager", "dataclass", "Future", "IntEnum", "Enum", "R",
         "dumps", "uniform", "field", "loads", "argparse", "SimpleCookie", "Path",
-        "Any", "Callable",
+        "Any", "Callable", "WeakKeyDictionary", "WeakMethod", "OrderedDict",
     }
     pairs = [
         ("curl_cffi", "requests_core"), ("curl_cffi.requests", "requests_core"),
@@ -1092,6 +1092,7 @@ def test_every_curl_cffi_symbol_exists_at_every_level():
         ("curl_cffi.requests.websockets", "requests_core.websockets"),
         ("curl_cffi.requests.impersonate", "requests_core.impersonate"),
         ("curl_cffi.cli", "requests_core.cli"), ("curl_cffi.utils", "requests_core.utils"),
+        ("curl_cffi.aio", "requests_core.aio"),
     ]
     problems = []
     for theirs_name, ours_name in pairs:
@@ -1454,3 +1455,20 @@ def test_exception_inheritance_matches_curl_cffi():
         value = getattr(rc.exceptions, name)
         if isinstance(value, type) and issubclass(value, rc.RequestException):
             assert issubclass(value, OSError), name
+
+
+def test_const_submodule_and_aio_module_match():
+    """`requests_core.const` and `requests_core.aio` exist with curl_cffi's names."""
+    import requests_core.aio as aio
+    import requests_core.const as const
+
+    for enum_name in ("CurlOpt", "CurlInfo", "CurlMOpt", "CurlFollow",
+                      "CurlHttpVersion", "CurlSslVersion", "CurlECode",
+                      "CurlWsFlag", "CurlIpResolve"):
+        theirs = getattr(__import__("curl_cffi.const", fromlist=[enum_name]), enum_name)
+        ours = getattr(const, enum_name)
+        assert {n: m.value for n, m in theirs.__members__.items()} == \
+               {n: m.value for n, m in ours.__members__.items()}, enum_name
+    assert aio.CURL_POLL_INOUT == 3 and aio.CURL_CSELECT_ERR == 4
+    assert aio.CURL_SOCKET_BAD == -1 and aio.CURL_SOCKET_TIMEOUT == -1
+    assert aio.socket_function(None, 0, 0, None, None) == 0
