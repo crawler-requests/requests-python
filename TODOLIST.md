@@ -69,6 +69,14 @@
       `if!name`，引擎只绑定接口名，故 Python 层把 IPv4 解析成承载它的接口
 - [x] **`cert=` 文件缺失不再致命**：libcurl 只在 TLS 握手时才读，http 请求照常
 
+- [x] **`Headers` 迭代小写化**：`list(headers)`/`keys()`/`items()` 与 curl_cffi 一样
+      以小写产出，原样拼写保留在 `.raw` 与 `.multi_items()`
+- [x] **`Response.request.headers` 是 `Headers`**（不是 dict），`get_list()` 可用
+- [x] **`.text` 对二进制体用 `errors="replace"`**：与 curl_cffi 一样得到 U+FFFD
+      字符串而不是抛 `BinaryBodyError`；`.content` 仍是精确字节
+- [x] **`raise_for_status()` 抛 `HTTPError` 本身**（而不是子类 `HTTPStatusError`），
+      使 `type(error).__name__` 与 curl_cffi 相同
+
 ### 已知边界（引擎侧，不改）
 
 - `header_size` / `response_size` / `request_size` 在重定向链上 curl 累加整条链，
@@ -77,6 +85,9 @@
 - `request.headers` curl 留空（未填充），本包填了实际发送的 14 个头（超集）。
 - 非流式响应的 `iter_content` / `iter_lines` / `decode_unicode`：curl 抛
   AssertionError / NotImplementedError，本包可用（超集）。
+- 响应头名的原始大小写：`reqwest` 的 `HeaderMap` 在引擎侧即规范化为小写，
+  所以响应头 `multi_items()` 给 `x-multi` 而 curl 给 `X-Multi`——原拼写在
+  到达本层之前已丢失，需换 HTTP 栈才能修。
 
 ## 迁移成本：同一件事的多种写法都可用
 
