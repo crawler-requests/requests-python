@@ -113,7 +113,9 @@ class Headers(MutableMapping):
 
     # -- views --------------------------------------------------------------
     def keys(self) -> KeysView:  # type: ignore[override]
-        return {key.decode(self.encoding): None for _, key, _ in self._list}.keys()
+        # curl_cffi's Headers iterate lowercased; the original spelling stays
+        # in `.raw` and `.multi_items()`.
+        return {key.decode(self.encoding).lower(): None for _, key, _ in self._list}.keys()
 
     def values(self) -> ValuesView:  # type: ignore[override]
         combined = self._combined()
@@ -125,7 +127,7 @@ class Headers(MutableMapping):
     def _combined(self) -> dict[str, Any]:
         out: dict[str, Any] = {}
         for _, key, value in self._list:
-            name = key.decode(self.encoding)
+            name = key.decode(self.encoding).lower()
             text = value.decode(self.encoding) if value is not None else "None"
             out[name] = f"{out[name]}, {text}" if name in out else text
         return out
@@ -211,11 +213,13 @@ class Headers(MutableMapping):
         return len({lower for _, lower, _ in self._list})
 
     def __iter__(self) -> Iterator[str]:
+        # Lowercased, as curl_cffi's Headers iterate; `.raw`/`.multi_items()`
+        # keep the original spelling.
         seen: set[bytes] = set()
-        for raw_key, lower_key, _ in self._list:
+        for _, lower_key, _ in self._list:
             if lower_key not in seen:
                 seen.add(lower_key)
-                yield raw_key.decode(self.encoding)
+                yield lower_key.decode(self.encoding).lower()
 
     def __eq__(self, other: Any) -> bool:
         if isinstance(other, Mapping):

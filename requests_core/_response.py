@@ -472,7 +472,11 @@ def _request_of(reply: dict[str, Any]) -> "Request | None":
     sent = reply.get("request")
     if not isinstance(sent, dict):
         return None
-    headers = {}
+    # curl_cffi's Request.headers is a Headers (not a plain dict), so
+    # `.get_list()` and the case-insensitive lookup keep working.
+    from ._structures import Headers as _Headers
+
+    headers = _Headers()
     for pair in sent.get("headers") or []:
         if isinstance(pair, (list, tuple)) and len(pair) == 2:
             headers[str(pair[0])] = pair[1]

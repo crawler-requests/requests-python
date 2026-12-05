@@ -730,7 +730,8 @@ def test_response_request_is_a_request_model(server):
     assert isinstance(response.request, rc.Request)
     assert response.request.method == "GET"
     assert response.request.url.endswith("/echo")
-    assert isinstance(response.request.headers, dict)
+    # curl_cffi's Request.headers is a Headers (which is a mapping).
+    assert isinstance(response.request.headers, rc.Headers)
     # An engine reply that carries no sent request leaves it None.
     assert rc.Response({"status": 200}).request is None
 
@@ -1530,3 +1531,20 @@ def test_a_missing_cert_is_ignored_for_plain_http(server):
     """curl_cffi reads `cert` only when TLS needs it; a plain-http request with
     a bogus path still succeeds."""
     assert rc.get(f"{server.base}/index.html", cert=("/nope", "/nope2")).status_code == 200
+
+
+def test_headers_iterate_lowercased_but_keep_case_in_raw():
+    """curl_cffi's Headers iterate lowercased; `.raw`/`.multi_items()` keep the
+    original spelling."""
+    headers = rc.Headers({"X-Custom": "1", "ACCEPT": "text/html"})
+    assert list(headers) == ["x-custom", "accept"]
+    assert list(headers.items()) == [("x-custom", "1"), ("accept", "text/html")]
+    assert headers.raw == [(b"X-Custom", b"1"), (b"ACCEPT", b"text/html")]
+    assert headers.multi_items() == [("X-Custom", "1"), ("ACCEPT", "text/html")]
+
+
+def test_response_request_headers_is_a_headers(server):
+    """curl_cffi's Request.headers is a Headers, not a dict."""
+    request = rc.get(f"{server.base}/echo", headers={"X-T": "1"}).request
+    assert isinstance(request.headers, rc.Headers)
+    assert request.headers.get("x-t") == "1"
