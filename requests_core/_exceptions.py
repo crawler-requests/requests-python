@@ -96,8 +96,8 @@ class URLRequired(InvalidURL):
     """No URL was given."""
 
 
-class InvalidProxyURL(RequestException):
-    """The proxy URL is malformed."""
+class InvalidProxyURL(InvalidURL):
+    """The proxy URL is malformed (an InvalidURL, as in curl_cffi)."""
 
 
 class InvalidSchema(RequestException):
@@ -138,8 +138,8 @@ class ContentDecodingError(RequestException):
     """A body could not be decoded."""
 
 
-class IncompleteRead(RequestException):
-    """The connection closed before the body was complete."""
+class IncompleteRead(HTTPError):
+    """The connection closed before the body was complete (an HTTPError, as in curl_cffi)."""
 
 
 class ChunkedEncodingError(RequestException):

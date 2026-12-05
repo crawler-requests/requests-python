@@ -42,7 +42,8 @@ from ._exceptions import (CertificateVerifyError, ChunkedEncodingError, ConnectT
                           ConnectionError, ContentDecodingError, CookieConflict, CurlError,
                           DNSError, HTTPError,
                           ImpersonateError, IncompleteRead, InvalidHeader, InvalidJSONError,
-                          InvalidSchema, InvalidURL, JSONDecodeError, MissingSchema, ProxyError,
+                          InvalidProxyURL, InvalidSchema, InvalidURL, JSONDecodeError,
+                          MissingSchema, ProxyError,
                           ReadTimeout, RequestException, RequestsWarning, RetryError, SSLError,
                           SessionClosed, StreamConsumedError, TerminatedError, Timeout,
                           TooManyRedirects, UnrewindableBodyError, URLRequired)

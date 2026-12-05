@@ -1442,3 +1442,15 @@ def test_session_executor_is_a_thread_pool(server):
     with rc.Session() as session:
         assert type(session.executor).__name__ == "ThreadPoolExecutor"
         assert session.executor.submit(lambda: 7).result() == 7
+
+
+def test_exception_inheritance_matches_curl_cffi():
+    """The two that matter: `except HTTPError` must catch IncompleteRead, and
+    `except InvalidURL` must catch InvalidProxyURL."""
+    assert issubclass(rc.IncompleteRead, rc.HTTPError)
+    assert issubclass(rc.InvalidProxyURL, rc.InvalidURL)
+    # Every request error still descends from OSError through CurlError.
+    for name in dir(rc.exceptions):
+        value = getattr(rc.exceptions, name)
+        if isinstance(value, type) and issubclass(value, rc.RequestException):
+            assert issubclass(value, OSError), name
