@@ -341,7 +341,9 @@ def test_response_cookies_are_a_cookies_mapping(server):
     response = rc.get(f"{server.base}/cookie")
     assert isinstance(response.cookies, rc.Cookies)
     assert response.cookies.get("sid") == "abc123"
-    assert response.cookies.attributes("sid")["Domain"] == "127.0.0.1"
+    # curl_cffi parses Response.cookies from Set-Cookie alone, so a plain
+    # `Set-Cookie: sid=...` has an empty domain.
+    assert response.cookies.attributes("sid")["Domain"] == ""
 
 
 def test_response_content_and_elapsed_are_plain_attributes(server):
@@ -545,8 +547,9 @@ def test_per_request_impersonate_keeps_the_handle(server):
 
 def test_history_comes_from_the_engine(server):
     response = rc.get(f"{server.base}/redirect/2")
-    assert [hop["status_code"] for hop in response.history] == [302, 302]
-    assert all(hop["headers"] == {} for hop in response.history)
+    assert [hop.status_code for hop in response.history] == [302, 302]
+    assert all(isinstance(hop, rc.Response) for hop in response.history)
+    assert all(hop.headers == rc.Headers() for hop in response.history)
 
 
 def test_a_cookiejar_is_scoped_to_the_target(server):
@@ -1231,15 +1234,18 @@ def test_an_explicit_authorization_header_beats_auth(server):
     assert echo["authorization"] == "Basic dTpw"
 
 
-def test_per_request_cookies_append_after_the_session_jar(server):
-    """The handle's jar comes first; the request's own cookies are added last."""
+def test_per_request_cookies_join_the_session_jar(server):
+    """curl_cffi merges a request's own cookies into the session jar, so they
+    persist; a same-named request cookie replaces the jar's value."""
     with rc.Session() as session:
         session.get(f"{server.base}/cookie")
         echo = session.get(f"{server.base}/echo", cookies={"a": "1"}).json()["headers"]
-        assert echo["cookie"] == "theme=dark; sid=abc123; a=1"
-        # A same-named request cookie replaces the jar's value in place.
+        assert dict(pair.split("=") for pair in echo["cookie"].split("; ")) == {
+            "theme": "dark", "sid": "abc123", "a": "1"}
         echo = session.get(f"{server.base}/echo", cookies={"sid": "NEW"}).json()["headers"]
-        assert echo["cookie"] == "theme=dark; sid=NEW"
+        names = dict(pair.split("=") for pair in echo["cookie"].split("; "))
+        assert names["sid"] == "NEW" and names["a"] == "1"
+        assert session.cookies.get("sid") == "NEW"
 
 
 def test_json_decode_error_carries_position(server):
@@ -1472,3 +1478,41 @@ def test_const_submodule_and_aio_module_match():
     assert aio.CURL_POLL_INOUT == 3 and aio.CURL_CSELECT_ERR == 4
     assert aio.CURL_SOCKET_BAD == -1 and aio.CURL_SOCKET_TIMEOUT == -1
     assert aio.socket_function(None, 0, 0, None, None) == 0
+
+
+def test_an_invalid_header_name_is_dropped_not_fatal(server):
+    """curl_cffi sends the request anyway (200) with the bad header omitted;
+    failing the whole call would be worse."""
+    with pytest.warns(rc.CurlCffiWarning, match="X A"):
+        response = rc.get(f"{server.base}/echo", headers={"X A": "1", "X-Good": "1"})
+    assert response.status_code == 200
+    echoed = response.json()["headers"]
+    assert "x a" not in echoed
+    assert echoed["x-good"] == "1"
+
+
+def test_a_header_value_with_a_newline_is_refused(server):
+    """Splitting a value into extra headers is injection; curl_cffi accepts it,
+    this refuses it."""
+    with pytest.raises(rc.InvalidHeader, match="newline"):
+        rc.get(f"{server.base}/echo", headers={"X": "a\r\nY: b"})
+
+
+def test_response_cookies_come_from_set_cookie_alone(server):
+    """curl_cffi parses Response.cookies from Set-Cookie, so a plain
+    `Set-Cookie: sid=...` has an empty domain even though the session jar's
+    copy records the host."""
+    with rc.Session() as session:
+        response = session.get(f"{server.base}/cookie")
+    assert all(cookie.domain == "" for cookie in response.cookies.jar)
+    assert session.cookies.get("sid") == "abc123"
+
+
+def test_a_requests_own_cookie_persists_in_the_session_jar(server):
+    """curl_cffi's `update_cookies_from_curl` merges the request's cookies
+    back into the session, so the next request sends them."""
+    with rc.Session() as session:
+        session.get(f"{server.base}/echo", cookies={"z": "9"})
+        assert session.cookies.get("z") == "9"
+        echoed = session.get(f"{server.base}/echo").json()["headers"]
+        assert echoed["cookie"] == "z=9"

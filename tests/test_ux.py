@@ -231,9 +231,12 @@ def test_response_cookies_can_seed_a_new_session(server):
 
 # -- argument validation names the argument -------------------------------
 
-def test_bad_header_name_is_invalid_header():
-    with pytest.raises(rc.InvalidHeader, match="invalid header name"):
-        rc.get("http://example.com/", headers={"bad\nname": "x"})
+def test_bad_header_name_is_dropped_with_a_warning():
+    """A name that cannot be written is dropped (curl_cffi sends the request
+    anyway), not fatal."""
+    with pytest.warns(rc.CurlCffiWarning, match="bad"):
+        response = rc.get("http://example.com/", headers={"bad\nname": "x"})
+    assert response.status_code == 200
 
 
 def test_header_value_with_newline_is_invalid_header():

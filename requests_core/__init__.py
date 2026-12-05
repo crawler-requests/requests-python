@@ -268,6 +268,24 @@ def _boundary_kind(profile: str) -> str:
 
 
 _BAD_HEADER_CHARS = set("\r\n\0")
+# RFC 7230 token: the characters a header *name* may hold. Anything else (a
+# space, a colon, a non-ASCII byte) makes the engine reject the whole request,
+# so such a name is dropped here with a warning instead.
+_HEADER_NAME_TOKEN = frozenset(
+    "!#$%&'*+-.^_`|~0123456789"
+    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ")
+
+
+_DROPPED_HEADERS: set[str] = set()
+
+
+def _warn_dropped_header(name: str) -> None:
+    """Warn once per name: the same headers are validated by the session
+    constructor and again by the request."""
+    if name in _DROPPED_HEADERS:
+        return
+    _DROPPED_HEADERS.add(name)
+    warnings.warn(f"dropping invalid header name {name!r}", CurlCffiWarning, stacklevel=4)
 
 
 def _header_pairs(headers: Mapping[str, Any] | Iterable[Sequence[str]] | None) -> list[list[str]]:
@@ -281,16 +299,22 @@ def _header_pairs(headers: Mapping[str, Any] | Iterable[Sequence[str]] | None) -
         if value is not None and not isinstance(value, (str, bytes, int)):
             raise InvalidHeader(f"header {name!r} value {value!r} must be str, bytes or int")
         text_name = str(name)
-        if not text_name or any(char in text_name for char in _BAD_HEADER_CHARS):
-            raise InvalidHeader(f"invalid header name {text_name!r}")
+        if not text_name or any(char not in _HEADER_NAME_TOKEN for char in text_name):
+            # curl drops a header whose name/line cannot be written and still
+            # sends the request (verified: `{"X A": "1"}` replies 200 with no
+            # such header). Failing the whole request here would be worse.
+            _warn_dropped_header(text_name)
+            continue
         if value is None:
             # curl_cffi's `headers={"Accept": None}`: the engine reads a null
             # value as "remove this (usually preset-supplied) header".
             pairs.append([text_name, None])
             continue
         text_value = str(value)
-        if any(char in text_value for char in _BAD_HEADER_CHARS):
-            raise InvalidHeader(f"header {text_name!r} has a newline or NUL in its value")
+        if "\n" in text_value or "\r" in text_value or "\0" in text_value:
+            raise InvalidHeader(
+                f"header {text_name!r} has a newline or NUL in its value; "
+                "such a value would let it split into extra headers")
         pairs.append([text_name, text_value])
     return pairs
 
@@ -376,28 +400,35 @@ def _check_filesize(response: "Response", limit: int | None) -> None:
         "(max_filesize)")
 
 
-def _redirect_history(entries: Any, lines: list[str] = ()) -> list[dict[str, Any]]:
-    """This response's hops, as curl_cffi's ``history`` dicts.
+def _redirect_history(entries: Any, lines: list[str] = ()) -> list[Any]:
+    """This response's hops, as ``Response`` objects.
 
-    The engine reports them already sliced per response (``{"status","url"}``
-    objects); the activity lines ``"<status>\t<url>"`` are the fallback for a
-    reply that did not carry the structured form. Either way each entry is
-    ``{"status_code", "url", "headers"}`` -- curl_cffi leaves ``headers`` as the
-    only field a hop could not supply, so it is ``{}`` here too.
+    requests and any caller that walks a redirect chain index into
+    ``response.history`` and read ``.status_code``/``.url``/``.headers``; the
+    entries are therefore real ``Response`` objects, not bare dicts. (curl_cffi
+    leaves ``history`` empty — its own source has a TODO there — so no shape
+    from it constrains this.)
     """
-    out: list[dict[str, Any]] = []
+    from ._response import Response
+
+    out: list[Any] = []
     for entry in entries or []:
-        out.append({"status_code": int(entry.get("status", entry.get("status_code", 0)) or 0),
-                    "url": entry.get("url", ""),
-                    "headers": dict(entry.get("headers") or {})})
+        hop = Response({})
+        hop.status_code = int(entry.get("status", entry.get("status_code", 0)) or 0)
+        hop.url = entry.get("url", "")
+        hop.headers = Headers(entry.get("headers") or {})
+        out.append(hop)
     if out:
         return out
     for line in lines:
         status, _, url = line.partition("\t")
         if not url:
             continue
-        out.append({"status_code": int(status) if status.isdigit() else 0,
-                    "url": url, "headers": {}})
+        hop = Response({})
+        hop.status_code = int(status) if status.isdigit() else 0
+        hop.url = url
+        hop.headers = Headers()
+        out.append(hop)
     return out
 
 
@@ -1105,6 +1136,10 @@ class Session(BaseSession):
         # cookie replaces the jar's.
         jar_cookies = _jar_cookies_for(self.cookies.jar, url)
         request_cookies = _cookie_pairs(cookies, url)
+        # curl_cffi folds a request's own cookies into the session jar
+        # (`update_cookies_from_curl`), so they persist to later requests;
+        # the same set is folded after the response is read.
+        self._request_cookies = dict(request_cookies) if cookies is not None else {}
         if jar_cookies:
             # `encode_cookie_header` emits last-in-first-out, so the request's
             # own cookies go at the front of the mapping to appear last in the
@@ -1477,7 +1512,7 @@ class Session(BaseSession):
         response._stream_reader = reader
         self._live_streams.add(reader)
         activity = self._handle.activity()
-        response.cookies = _response_cookies(activity.get("cookies", []), self._handle)
+        response.cookies = _response_cookies(response.headers, self._handle)
         response.redirects = list(activity.get("redirects", []))
         if content_callback is not None:
             # curl_cffi's callback consumes the body as it is read.
@@ -1605,26 +1640,40 @@ class Session(BaseSession):
             activity = handle.activity()
             raw_cookies = activity.get("cookies") if activity else None
             if raw_cookies:
-                response.cookies = _response_cookies(raw_cookies, handle)
+                response.cookies = _response_cookies(response.headers, handle)
                 # Fold them into the session jar too, so the next request's
                 # Cookie header and `session.cookies` agree (as curl_cffi does).
-                _fold_into_session(self.cookies, response.cookies)
+                engine_jar = _engine_cookies(handle)
+                _fold_into_session(self.cookies, response.cookies, engine_jar)
+                # Re-push the richer attributes to the engine jar, whose
+                # Netscape round-trip had just dropped HttpOnly.
+                _push_jar_to_engine(self, engine_jar, response.cookies)
             if activity and activity.get("redirects"):
                 response.redirects = list(activity["redirects"])[redirects_from:]
                 response.history = _redirect_history(reply.get("history"), response.redirects)
         else:
             activity = handle.activity()
-            response.cookies = _response_cookies(activity.get("cookies", []), handle)
+            response.cookies = _response_cookies(response.headers, handle)
             # curl_cffi folds the engine's jar back into the session jar, so
             # the next request's Cookie header and `session.cookies` agree --
             # unless this session discards cookies by design.
             if not getattr(self, "discard_cookies", False):
-                _fold_into_session(self.cookies, response.cookies)
+                engine_jar = _engine_cookies(handle)
+                _fold_into_session(self.cookies, response.cookies, engine_jar)
+                _push_jar_to_engine(self, engine_jar, response.cookies)
             # The engine slices this response's own hops out of the handle's
             # cumulative log and reports them as `history`.
             response.redirects = list(activity.get("redirects", []))[redirects_from:]
             response.history = _redirect_history(reply.get("history"),
                                                  response.redirects)
+        # curl_cffi folds a request's own cookies into the session jar
+        # (`update_cookies_from_curl`), so they persist to later requests.
+        request_cookies = getattr(self, "_request_cookies", None)
+        if request_cookies and not getattr(self, "discard_cookies", False):
+            for name, value in request_cookies.items():
+                # A same-named request cookie replaces the jar's value, as
+                # curl's jar does when the request's store is merged back.
+                self.cookies.set(name, value)
         if response.history:
             # curl_cffi's `redirect_url` is the final URL the chain landed on.
             response.redirect_url = response.url
@@ -2594,14 +2643,28 @@ def _can_job(session: "Session", kwargs: Mapping[str, Any]) -> bool:
     return True
 
 
-def _fold_into_session(session_jar: "Cookies", response_jar: "Cookies") -> None:
+def _fold_into_session(session_jar: "Cookies", response_jar: "Cookies",
+                        engine_jar: Any = None) -> None:
     """Merge a response's cookies into the session jar with every attribute.
 
-    curl_cffi folds the engine jar back into the session's, so the next
-    request's Cookie header and `session.cookies` agree. Domain, path, secure,
-    expiry and HttpOnly all travel: dropping HttpOnly made the session jar's
-    copy differ from the response's.
+    curl_cffi folds the *engine jar* back into the session's (its
+    `_parse_response` copies the cookie store), so `session.cookies` keeps
+    HttpOnly and expiry — fields a `Set-Cookie` header alone does not carry.
+    `engine_jar` (a list of attribute dicts) is preferred; the response's own
+    cookies are the fallback.
     """
+    if engine_jar:
+        for value in engine_jar:
+            if not isinstance(value, dict):
+                continue
+            name = value.get("name", value.get("Name", ""))
+            session_jar.set(str(name), str(value.get("value", value.get("Value", ""))),
+                            domain=str(value.get("domain", value.get("Domain", "")) or ""),
+                            path=str(value.get("path", value.get("Path", "/")) or "/"),
+                            secure=bool(value.get("secure", value.get("Secure", False))),
+                            expires=value.get("expires", value.get("Expires")) or None,
+                            http_only=bool(value.get("http_only", value.get("HttpOnly", False))))
+        return
     for name in response_jar:
         attrs = response_jar.attributes(name)
         session_jar.set(name, response_jar.get(name),
@@ -2613,21 +2676,73 @@ def _fold_into_session(session_jar: "Cookies", response_jar: "Cookies") -> None:
                         or attrs.get("HttpOnly") is True)
 
 
-def _response_cookies(lines: Iterable[str], handle: Any) -> "Cookies":
-    """The response's ``Set-Cookie`` values, as curl_cffi's ``Cookies``.
+def _push_jar_to_engine(session: Any, engine_jar: list, response_jar: Any) -> None:
+    """Keep the engine jar's HttpOnly/expiry, which its Netscape text drops.
 
-    The handle's jar (`rci_client_cookies`) carries every attribute the engine
-    recorded, including HttpOnly, which the Netscape `SET` lines in the
-    activity log drop. It wins; the `SET` lines are the fallback when the jar
-    cannot be read.
+    The engine reports its jar twice: `rci_client_cookies` (a JSON object with
+    every attribute) and `rci_client_activity`'s Netscape lines (no HttpOnly).
+    Reading the object directly here preserves what the second form loses.
     """
     try:
-        values = handle.cookies()
+        fresh = session._handle.cookies()
     except Exception:  # noqa: BLE001 - a report-only helper
-        values = []
-    if not values:
-        values = _parse_cookie_changes(lines)
-    return _cookies_view(values)
+        return
+    for value in fresh or []:
+        if not isinstance(value, dict):
+            continue
+        name = value.get("name")
+        if name and value.get("http_only"):
+            attrs = response_jar.attributes(name)
+            if not attrs.get("HttpOnly"):
+                session.cookies.set(name, value.get("value", ""),
+                                    domain=str(value.get("domain") or ""),
+                                    path=str(value.get("path") or "/"),
+                                    secure=bool(value.get("secure")),
+                                    expires=value.get("expires") or None,
+                                    http_only=True)
+
+
+def _engine_cookies(handle: Any) -> list:
+    """The engine's jar, or [] when it cannot be read."""
+    try:
+        return handle.cookies()
+    except Exception:  # noqa: BLE001 - a report-only helper
+        return []
+
+
+def _response_cookies(headers: Any, fallback_handle: Any = None) -> "Cookies":
+    """The response's cookies, parsed from its ``Set-Cookie`` headers.
+
+    curl_cffi builds ``Response.cookies`` from the response's own
+    ``Set-Cookie`` lines (`SimpleCookie`), so a cookie's domain/path/secure
+    are only set when the header spells them out — a plain `Set-Cookie: sid=x`
+    gets `domain=""`. Matching that keeps the two objects equal; the engine's
+    jar (which fills in the connection's host) is only a fallback for a reply
+    that carried no Set-Cookie at all but did store one.
+    """
+    import http.cookies
+
+    jar = _cookies_view([])
+    for line in headers.get_list("set-cookie"):
+        try:
+            parsed = http.cookies.SimpleCookie()
+            parsed.load(line)
+        except Exception:  # noqa: BLE001 - a malformed line is skipped, as curl_cffi does
+            continue
+        for name, morsel in parsed.items():
+            jar.set(name, morsel.value,
+                    domain=morsel.get("domain", ""),
+                    path=morsel.get("path", "/"),
+                    secure=bool(morsel.get("secure")))
+    if jar:
+        return jar
+    if fallback_handle is not None:
+        try:
+            values = fallback_handle.cookies()
+        except Exception:  # noqa: BLE001 - a report-only helper
+            values = []
+        return _cookies_view(values)
+    return jar
 
 
 class AsyncSession:

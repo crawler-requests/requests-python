@@ -149,7 +149,7 @@ class Response:
         # curl_cffi's `cache=` is a session option and the engine flags a hit.
         self.cached: bool = bool(reply.get("cached", False))
         self.request: "Request | None" = _request_of(reply)
-        self.history: list[dict[str, Any]] = []
+        self.history: list[Any] = []
         self.infos: dict[str, Any] = {}
         self.default_encoding: Any = "utf-8"
         self._explicit_encoding: str | None = None
