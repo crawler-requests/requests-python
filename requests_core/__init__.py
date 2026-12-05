@@ -288,6 +288,40 @@ def _warn_dropped_header(name: str) -> None:
     warnings.warn(f"dropping invalid header name {name!r}", CurlCffiWarning, stacklevel=4)
 
 
+def _interface_name(value: Any) -> str:
+    """Map what curl_cffi's ``interface=`` accepts to the engine's interface name.
+
+    libcurl's ``CURLOPT_INTERFACE`` takes a name (``lo``), an IP (``127.0.0.1``)
+    or ``if!name``; the engine only binds an interface name. An IP is resolved
+    to the local interface carrying it, and an unknown value is passed through
+    so the engine's own error stands.
+    """
+    text = str(value)
+    if not text or text.startswith("if!"):
+        text = text[3:] if text.startswith("if!") else text
+    if not _is_ipv4(text):
+        return text
+    try:
+        import fcntl
+        import socket
+        import struct
+
+        for index, name in socket.if_nameindex():
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+                packed = fcntl.ioctl(probe.fileno(), 0x8915,
+                                     struct.pack("256s", name[:15].encode()))[20:24]
+            if socket.inet_ntoa(packed) == text:
+                return name
+    except (ImportError, OSError, AttributeError):
+        pass
+    return text
+
+
+def _is_ipv4(text: str) -> bool:
+    parts = text.split(".")
+    return len(parts) == 4 and all(part.isdigit() and 0 <= int(part) <= 255 for part in parts)
+
+
 def _header_pairs(headers: Mapping[str, Any] | Iterable[Sequence[str]] | None) -> list[list[str]]:
     if not headers:
         return []
@@ -607,7 +641,7 @@ class Session(BaseSession):
                               else (proxy_auth, None))
             proxy = _proxy_with_credentials(proxy, user, password)
         if interface is not None:
-            options["interface"] = interface
+            options["interface"] = _interface_name(interface)
         if pkcs12 is not None:
             options["pkcs12_base64"], password = pkcs12
             if password:
@@ -823,7 +857,7 @@ class Session(BaseSession):
         # value assigned after construction rebuilds the handle too.
         interface = getattr(self, "interface", None)
         if interface is not None:
-            options["interface"] = interface
+            options["interface"] = _interface_name(interface)
         else:
             options.pop("interface", None)
         cert = getattr(self, "cert", None)
@@ -2500,6 +2534,11 @@ def _cert_option(options: dict[str, Any], cert: Any) -> None:
     from pathlib import Path
     if not isinstance(path, (str, Path)):
         raise ValueError("cert must be a PKCS#12 file path, or a (path, password) pair")
+    # curl_cffi does not touch `cert` for a plain-http URL (libcurl reads it
+    # only when the TLS handshake needs it), so a missing file is not fatal
+    # here; an https request still fails at the handshake, where it matters.
+    if not Path(path).is_file():
+        return
     options["pkcs12_base64"] = base64.b64encode(Path(path).read_bytes()).decode("ascii")
     if password:
         options["pkcs12_password"] = password

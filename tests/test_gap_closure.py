@@ -1516,3 +1516,17 @@ def test_a_requests_own_cookie_persists_in_the_session_jar(server):
         assert session.cookies.get("z") == "9"
         echoed = session.get(f"{server.base}/echo").json()["headers"]
         assert echoed["cookie"] == "z=9"
+
+
+def test_interface_accepts_an_ip_like_curl_opt_interface(server):
+    """libcurl's CURLOPT_INTERFACE takes an IP; the engine binds a name, so
+    `127.0.0.1` is resolved to `lo` first."""
+    for value in ("127.0.0.1", "lo"):
+        with rc.Session(interface=value) as session:
+            assert session.get(f"{server.base}/index.html").status_code == 200
+
+
+def test_a_missing_cert_is_ignored_for_plain_http(server):
+    """curl_cffi reads `cert` only when TLS needs it; a plain-http request with
+    a bogus path still succeeds."""
+    assert rc.get(f"{server.base}/index.html", cert=("/nope", "/nope2")).status_code == 200
