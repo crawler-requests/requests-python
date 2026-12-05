@@ -122,4 +122,13 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    # `python -m requests_core get URL ITEM...` uses the curl_cffi-shaped CLI;
+    # a bare URL keeps the simple one-shot mode.
+    from .cli import main as _cli_main
+    from .cli import VERBS
+
+    _argv = sys.argv[1:]
+    if _argv and (_argv[0].lower() in VERBS or _argv[0] in ("run", "doctor")):
+        _cli_main()
+    else:
+        sys.exit(main())

@@ -1677,8 +1677,21 @@ class Session(BaseSession):
 
     @property
     def executor(self) -> Any:
-        """No thread pool: every call blocks the caller (curl_cffi returns one)."""
-        return None
+        """A `ThreadPoolExecutor`, as curl_cffi's session exposes.
+
+        curl_cffi runs streaming transfers and its async wrapper on this pool;
+        this package's engine calls block the caller, so nothing here needs it
+        — but a caller that reached for `session.executor.submit(...)` keeps a
+        working pool. It is created on first access and closed with the session.
+        """
+        executor = getattr(self, "_executor", None)
+        if executor is None:
+            from concurrent.futures import ThreadPoolExecutor
+
+            executor = ThreadPoolExecutor(max_workers=32,
+                                          thread_name_prefix="requests-core")
+            self._executor = executor
+        return executor
 
     def cookie_jar(self) -> list[dict[str, Any]]:
         """The engine's cookie jar: name, value, domain, path, secure, http_only, expires."""
@@ -1695,6 +1708,10 @@ class Session(BaseSession):
         for reader in list(getattr(self, "_live_streams", ())):
             reader.close(abort=True)
         getattr(self, "_live_streams", set()).clear()
+        executor = getattr(self, "_executor", None)
+        if executor is not None:
+            executor.shutdown(wait=False)
+            self._executor = None
         self._handle.close()
 
     def __enter__(self) -> "Session":

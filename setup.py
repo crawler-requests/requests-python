@@ -66,7 +66,12 @@ setup(
     package_data={**package_data, "requests_core": [*package_data.get("requests_core", []), "py.typed"]},
     include_package_data=True,
     python_requires=">=3.8",
-    entry_points={"console_scripts": ["requests-core=requests_core.__main__:main"]},
+    entry_points={"console_scripts": [
+        "requests-core=requests_core.cli:main",
+        # curl_cffi's command name, so a script calling `curl-cffi get ...`
+        # works after `pip install` without edits.
+        "curl-cffi=requests_core.cli:main",
+    ]},
     project_urls={
         "Source": "https://github.com/crawler-requests/requests-python",
         "Engine": "https://github.com/crawler-requests/rust-curl-impersonate",

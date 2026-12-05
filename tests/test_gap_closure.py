@@ -1382,3 +1382,63 @@ def test_every_request_keyword_passes_through_the_verbs(server):
                 assert name not in str(error), f"{name} rejected: {error}"
             except Exception:  # noqa: BLE001 - a bad value may raise; only TypeError counts
                 pass
+
+
+# -- the httpie-style CLI (curl_cffi's curl-cffi <verb>) ----------------------
+
+def _run_cli(argv, monkeypatch):
+    import io
+    import sys
+    import contextlib
+
+    from requests_core import cli
+
+    monkeypatch.setattr(sys, "argv", ["requests-core", *argv])
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        try:
+            cli.main()
+        except SystemExit:
+            pass
+    return out.getvalue(), err.getvalue()
+
+
+def test_cli_verbs_and_items(server, monkeypatch):
+    import json
+
+    out, _ = _run_cli(["get", f"{server.base}/index.html"], monkeypatch)
+    assert out.strip() == "hello from requests-core"
+    echo = json.loads(_run_cli(["post", f"{server.base}/echo", "a=1"], monkeypatch)[0])
+    assert echo["body"] == '{"a":"1"}'
+    echo = json.loads(_run_cli(["post", f"{server.base}/echo", "--form", "a=1"], monkeypatch)[0])
+    assert echo["headers"]["content-type"] == "application/x-www-form-urlencoded"
+    echo = json.loads(_run_cli(["get", f"{server.base}/echo", "X-Test:yes"], monkeypatch)[0])
+    assert echo["headers"]["x-test"] == "yes"
+    echo = json.loads(_run_cli(["get", f"{server.base}/echo", "q==5"], monkeypatch)[0])
+    assert echo["path"] == "/echo?q=5"
+    echo = json.loads(_run_cli(["get", f"{server.base}/echo", "+c=9"], monkeypatch)[0])
+    assert echo["headers"]["cookie"] == "c=9"
+
+
+def test_cli_doctor_and_run(server, monkeypatch, tmp_path):
+    out, _ = _run_cli(["doctor"], monkeypatch)
+    assert "ABI" in out
+    file = tmp_path / "req.http"
+    file.write_text(f"GET {server.base}/index.html\n")
+    out, _ = _run_cli(["run", str(file)], monkeypatch)
+    assert "hello from requests-core" in out
+
+
+def test_cli_process_url_and_parsing():
+    from requests_core import cli
+
+    assert cli.process_url(":8080") == "http://localhost:8080"
+    assert cli.process_url("example.com") == "https://example.com"
+    parsed = cli.parse_request_items(["Header:X-A=1", "Query:q=2"])
+    assert parsed.headers == {"X-A": "1"} and parsed.query_params == [("q", "2")]
+
+
+def test_session_executor_is_a_thread_pool(server):
+    with rc.Session() as session:
+        assert type(session.executor).__name__ == "ThreadPoolExecutor"
+        assert session.executor.submit(lambda: 7).result() == 7
